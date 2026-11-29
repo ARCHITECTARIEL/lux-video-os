@@ -441,8 +441,15 @@ function publicConnectionlessVersion() {
  * Pure local media derivation. ffmpegPath/tempRoot/timeoutMs are trusted server
  * injection points for tests and runtime packaging, never request fields.
  */
-export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, tempRoot = tmpdir(), timeoutMs } = {}) {
-  const binary = ffmpegPath || await resolveEnrollmentFfmpeg({ moduleUrl: ffmpegModuleUrl, staticPath: defaultFfmpegPath });
+export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, ffmpegResolver = resolveEnrollmentFfmpeg, tempRoot = tmpdir(), timeoutMs } = {}) {
+  let binary = ffmpegPath;
+  if (!binary) {
+    try { binary = await ffmpegResolver({ moduleUrl: ffmpegModuleUrl, staticPath: defaultFfmpegPath }); }
+    catch (error) {
+      if (error?.code === 'FFMPEG_UNAVAILABLE') fail('FFMPEG_UNAVAILABLE', 'Enrollment media processing is unavailable.');
+      throw error;
+    }
+  }
   const pathname = localFilePath(filePath);
   const expected = normalizeExpectedSha256(expectedSha256);
   assertConsent(consent, expected);
