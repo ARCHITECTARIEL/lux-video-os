@@ -1,4 +1,28 @@
 export const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+export const RECORDER_MIME_CANDIDATES = Object.freeze([
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a',
+  'video/mp4',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+]);
+
+export function preferredRecorderMimeType(isTypeSupported) {
+  const supported = typeof isTypeSupported === 'function' ? isTypeSupported : () => false;
+  for (const type of RECORDER_MIME_CANDIDATES) {
+    if (supported(type)) return type;
+  }
+  return '';
+}
+
+export function recorderFileExtension(mimeType) {
+  const base = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  if (base === 'video/mp4') return 'mp4';
+  if (base === 'video/quicktime') return 'mov';
+  if (base === 'video/webm') return 'webm';
+  return 'webm';
+}
 export const INSPECT_VIDEO_TIMEOUT_MS = 12_000;
 export const UNREADABLE_VIDEO_LENGTH_MESSAGE = 'We couldn\'t read this video\'s length. Try recording again or upload an MP4.';
 export const VIDEO_METADATA_ERROR_MESSAGE = 'This browser could not read the video metadata. Try MP4, MOV, or WebM.';

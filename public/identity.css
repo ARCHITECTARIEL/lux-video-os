@@ -537,6 +537,27 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
 .video-stage { min-height: 330px; position: relative; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: #0f1722; }
 .video-stage video { width: 100%; height: 100%; max-height: 420px; display: block; object-fit: contain; background: #0f1722; }
 #video-live.mirrored-preview { transform: scaleX(-1); }
+[data-panel="2"][data-capturing] .video-stage {
+  --capture-aspect: 3 / 4;
+  --capture-ratio: 0.75;
+  display: block;
+  box-sizing: border-box;
+  width: min(100%, calc(min(72dvh, 640px) * var(--capture-ratio)));
+  max-width: 100%;
+  min-height: 0;
+  height: auto;
+  max-height: min(72dvh, 640px);
+  aspect-ratio: var(--capture-aspect);
+  margin-inline: auto;
+}
+[data-panel="2"][data-capturing] #video-live {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+}
 .countdown {
   position: absolute;
   z-index: 4;
@@ -550,14 +571,14 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
 .face-guide {
   position: absolute;
   z-index: 2;
-  top: 58%;
+  top: 46%;
   left: 50%;
-  width: min(42%, 210px);
-  height: min(52%, 270px);
+  width: 56%;
+  height: 62%;
   border: 2px solid rgba(255, 255, 255, .88);
   border-radius: 50%;
   pointer-events: none;
-  transform: translate(-50%, -42%);
+  transform: translate(-50%, -50%);
 }
 .teleprompter {
   position: absolute;

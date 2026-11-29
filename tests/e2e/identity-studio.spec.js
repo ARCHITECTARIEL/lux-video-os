@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
@@ -727,6 +728,72 @@ test('Given a recording in progress, When Back is tapped, Then Record and Choose
   await expect(page.getByText('Choose existing video')).toBeVisible();
   await expect(page.locator('#video-recording-state')).toBeHidden();
   await expect(page.locator('#video-placeholder')).toBeVisible();
+});
+
+test('the live picture, face guide, and script band share one stage box', async ({ page }) => {
+  mkdirSync('/opt/cursor/artifacts', { recursive: true });
+  const scenes = [
+    { viewport: { width: 390, height: 844 }, camera: { width: 1080, height: 1920 }, shot: '/opt/cursor/artifacts/capture_align_390x844_portrait.png' },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, shot: '/opt/cursor/artifacts/capture_align_390x844_landscape.png' },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1080, height: 1920 }, shot: '/opt/cursor/artifacts/capture_align_1280x800_portrait.png' },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, shot: '/opt/cursor/artifacts/capture_align_1280x800_landscape.png' },
+  ];
+  for (const scene of scenes) {
+    await page.setViewportSize(scene.viewport);
+    await page.addInitScript(({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#f2c14e';
+      context.fillRect(0, 0, width, height);
+      context.fillStyle = '#2458d3';
+      context.fillRect(0, Math.floor(height * 0.55), width, Math.ceil(height * 0.45));
+      const stream = canvas.captureStream(5);
+      class FakeRecorder {
+        constructor(_stream, options = {}) {
+          this.mimeType = options.mimeType || 'video/webm';
+          this.state = 'inactive';
+        }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+        static isTypeSupported() { return true; }
+      }
+      window.MediaRecorder = FakeRecorder;
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: async () => stream },
+      });
+    }, scene.camera);
+    await mockApp(page);
+    await openToVideo(page);
+    await page.getByRole('button', { name: 'Record video' }).click();
+    await expect(page.locator('#video-live')).toBeVisible();
+    await expect.poll(() => page.locator('#video-live').evaluate(video => video.videoWidth)).toBe(scene.camera.width);
+    const layout = await page.evaluate(() => {
+      const stage = document.querySelector('#video-stage').getBoundingClientRect();
+      const live = document.querySelector('#video-live').getBoundingClientRect();
+      const face = document.querySelector('#face-guide').getBoundingClientRect();
+      const preview = getComputedStyle(document.querySelector('#video-preview'));
+      return {
+        stage, live,
+        faceCenter: { x: face.left + (face.width / 2), y: face.top + (face.height / 2) },
+        fit: getComputedStyle(document.querySelector('#video-live')).objectFit,
+        previewFit: preview.objectFit,
+      };
+    });
+    expect(Math.abs(layout.live.left - layout.stage.left)).toBeLessThanOrEqual(2);
+    expect(Math.abs(layout.live.top - layout.stage.top)).toBeLessThanOrEqual(2);
+    expect(Math.abs(layout.live.width - layout.stage.width)).toBeLessThanOrEqual(2);
+    expect(Math.abs(layout.live.height - layout.stage.height)).toBeLessThanOrEqual(2);
+    expect(layout.faceCenter.x).toBeGreaterThan(layout.live.left);
+    expect(layout.faceCenter.x).toBeLessThan(layout.live.right);
+    expect(layout.faceCenter.y).toBeGreaterThan(layout.live.top);
+    expect(layout.faceCenter.y).toBeLessThan(layout.live.bottom);
+    expect(layout.fit).toBe('cover');
+    expect(layout.previewFit).toBe('contain');
+    await page.locator('#video-stage').screenshot({ path: scene.shot });
+  }
 });
 
 test('Given a live camera during the countdown, When Back or Close is used, Then no tracks stay live', async ({ page }) => {

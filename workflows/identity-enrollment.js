@@ -115,6 +115,7 @@ export async function extractEnrollmentIdentity(enrollmentId, operationKey) {
       expectedSha256: enrollment.sourceSha256,
       consent: { granted: true, sourceSha256: enrollment.consentedSourceSha256, purpose: ENROLLMENT_MEDIA_CONSENT_PURPOSE },
       ffmpegModuleUrl: import.meta.url,
+      accountIdHash: accountHash(enrollment.accountId),
     });
     const derivedPathname = `video-os/enrollment-sources/${accountHash(enrollment.accountId)}/${enrollment.id}/derived-${result.audioSha256}.wav`;
     try {

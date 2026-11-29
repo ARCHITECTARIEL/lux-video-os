@@ -18,6 +18,8 @@ import {
   portraitCameraConstraintAttempts,
   portraitCropLayout,
   prefersNativePhotoCapture,
+  preferredRecorderMimeType,
+  recorderFileExtension,
   recordingWallClockSeconds,
   selectSnapshotEncoding,
   signedOutNotice,
@@ -1788,11 +1790,38 @@ function syncNativeCaptureOffer() {
   if (missing) label.hidden = false;
 }
 
+function syncCaptureFrame(video = $('#video-live')) {
+  const stage = $('#video-stage');
+  if (!stage || !video) return;
+  const width = Number(video.videoWidth);
+  const height = Number(video.videoHeight);
+  if (width >= 2 && height >= 2) {
+    stage.style.setProperty('--capture-aspect', `${width} / ${height}`);
+    stage.style.setProperty('--capture-ratio', String(width / height));
+  }
+}
+
+function clearCaptureFrame() {
+  const stage = $('#video-stage');
+  const live = $('#video-live');
+  if (stage) {
+    stage.style.removeProperty('--capture-aspect');
+    stage.style.removeProperty('--capture-ratio');
+  }
+  if (live) {
+    live.onloadedmetadata = null;
+    live.onresize = null;
+  }
+}
+
 function setCapturing(active) {
   const panel = document.querySelector('[data-panel="2"]');
   if (!panel) return;
   if (active) panel.dataset.capturing = 'true';
-  else delete panel.dataset.capturing;
+  else {
+    delete panel.dataset.capturing;
+    clearCaptureFrame();
+  }
 }
 
 function setVideoChecking(checking) {
@@ -1913,10 +1942,7 @@ function waitForCapture(ms) {
 }
 
 function chooseRecorderMimeType() {
-  for (const type of ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']) {
-    if (MediaRecorder.isTypeSupported?.(type)) return type;
-  }
-  return '';
+  return preferredRecorderMimeType(type => Boolean(MediaRecorder.isTypeSupported?.(type)));
 }
 
 const SCRIPT_LINES = Object.freeze([
@@ -2038,6 +2064,8 @@ async function handleVideoFile(file, control = $('#video-input'), { wallClockDur
 function showLivePreview(stream) {
   const live = $('#video-live');
   state.liveStream = stream;
+  live.onloadedmetadata = () => syncCaptureFrame(live);
+  live.onresize = () => syncCaptureFrame(live);
   live.srcObject = stream;
   live.hidden = false;
   $('#video-preview').hidden = true;
@@ -2046,6 +2074,7 @@ function showLivePreview(stream) {
   $('#teleprompter').hidden = false;
   $('#face-guide').hidden = false;
   renderTeleprompter(0);
+  syncCaptureFrame(live);
   setCapturing(true);
   live.play?.().catch(() => {});
 }
@@ -2137,8 +2166,8 @@ async function startRecording() {
       $('#stop-hint').hidden = true;
       setCapturing(false);
       if (requestToken !== state.captureRequestToken) return;
-      const type = snapshot?.mimeType?.split(';')[0] || 'video/webm';
-      const extension = type === 'video/mp4' ? 'mp4' : 'webm';
+      const extension = recorderFileExtension(snapshot?.mimeType);
+      const type = snapshot?.mimeType?.split(';')[0] || `video/${extension}`;
       const file = new File(chunks, `identity-video.${extension}`, { type, lastModified: Date.now() });
       const stoppedAt = snapshot?.stoppedAt || Date.now();
       let pausedMs = snapshot?.pausedMs || 0;

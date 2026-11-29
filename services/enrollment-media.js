@@ -1,5 +1,6 @@
 import defaultFfmpegPath from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
+import { logEvent } from '../lib/video-os-security.js';
 import { logEnrollmentFfmpegSpawnFailure, resolveEnrollmentFfmpeg } from './enrollment-ffmpeg.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -181,13 +182,27 @@ function runFfmpeg(binary, args, timeoutMs) {
   });
 }
 
-function commonInputArgs(pathname) {
-  return [
+function commonInputArgs(pathname, { explode = true } = {}) {
+  const args = [
     '-hide_banner', '-nostdin', '-nostats', '-stats_period', '5',
-    '-progress', 'pipe:1', '-xerror', '-err_detect', 'explode',
+    '-progress', 'pipe:1', '-xerror',
+  ];
+  if (explode) args.push('-err_detect', 'explode');
+  args.push(
     '-max_alloc', String(ENROLLMENT_MEDIA_LIMITS.ffmpegMaxAllocationBytes),
     '-protocol_whitelist', 'file,pipe', '-noautorotate', '-i', pathname,
-  ];
+  );
+  return args;
+}
+
+function isCodecFailure(stderr) {
+  return /decoder|decoding|unsupported codec|non-existing PPS|invalid nal|cu_qp_delta/i.test(String(stderr || ''));
+}
+
+function isDemuxFailure(stderr) {
+  const text = String(stderr || '');
+  if (isCodecFailure(text)) return false;
+  return /invalid data found when processing input|error reading header|moov atom|ebml|ended prematurely|end of file|packet header|corrupt input packet|truncated|demux|cluster/i.test(text);
 }
 
 function progressMetadata(stdout) {
@@ -433,15 +448,66 @@ function audioEnergy(buffer, metadata) {
   return { rmsDbfs };
 }
 
-function publicConnectionlessVersion() {
-  return `${DERIVATION_VERSION}/ffmpeg-static`;
+function publicConnectionlessVersion(decodeMode = 'explode') {
+  return `${DERIVATION_VERSION}/ffmpeg-static/inspect=tolerant/decode=${decodeMode}`;
+}
+
+function maskedAccountId(value) {
+  return /^[a-f0-9]{24}$/.test(String(value || '')) ? String(value) : undefined;
+}
+
+export function redactMediaDiagnostics(stderr, { sourcePath = '', temporaryRoot = '' } = {}) {
+  let text = String(stderr || '');
+  if (sourcePath) text = text.split(sourcePath).join('<src>');
+  if (temporaryRoot) text = text.split(temporaryRoot).join('<tmp>');
+  text = text.replace(/[A-Za-z]:\\(?:[^\\\r\n'"]+\\)*[^\\\r\n'"]+/g, '<tmp>');
+  text = text.replace(/(^|[\s'"=])(\/(?:[^/\s'"]+\/)*[^/\s'"]+)/gm, (full, lead) => `${lead}<tmp>`);
+  text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<redacted>');
+  text = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, '<redacted>');
+  const lines = text.split(/\r?\n/).filter(line => line.trim().length);
+  return lines.slice(-20).join('\n');
+}
+
+function containerGuessFromMagic(buffer) {
+  const brand = mp4Brand(buffer);
+  if (brand) return `ftyp:${brand.trim() || 'unknown'}`;
+  const docType = webmDocType(buffer);
+  if (docType) return `ebml:${docType}`;
+  if (buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return 'ebml';
+  return 'unknown';
+}
+
+export function logEnrollmentInspectionFailure({
+  result,
+  pathname,
+  byteSize,
+  temporaryRoot = '',
+  prefix,
+  accountIdHash,
+  log = logEvent,
+} = {}) {
+  const streams = inputStreamMetadata(result?.stderr);
+  const stderrTail = redactMediaDiagnostics(result?.stderr, { sourcePath: pathname, temporaryRoot });
+  const fields = {
+    exitCode: Number.isInteger(result?.code) ? result.code : undefined,
+    signal: result?.signal || undefined,
+    containerGuess: containerGuessFromMagic(prefix || Buffer.alloc(0)),
+    inputFormat: streams.inputFormat,
+    videoCodec: streams.videoCodec,
+    audioCodec: streams.audioCodec,
+    byteSize: Number.isFinite(byteSize) ? byteSize : undefined,
+    stderrTail,
+    accountIdHash: maskedAccountId(accountIdHash),
+  };
+  log('enrollment.media.inspection_failed', fields);
+  return fields;
 }
 
 /**
  * Pure local media derivation. ffmpegPath/tempRoot/timeoutMs are trusted server
  * injection points for tests and runtime packaging, never request fields.
  */
-export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, ffmpegResolver = resolveEnrollmentFfmpeg, tempRoot = tmpdir(), timeoutMs } = {}) {
+export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, ffmpegResolver = resolveEnrollmentFfmpeg, accountIdHash, tempRoot = tmpdir(), timeoutMs } = {}) {
   let binary = ffmpegPath;
   if (!binary) {
     try { binary = await ffmpegResolver({ moduleUrl: ffmpegModuleUrl, staticPath: defaultFfmpegPath }); }
@@ -459,17 +525,29 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   const initialSha256 = await hashFile(pathname);
   if (initialSha256 !== expected) fail('SOURCE_HASH_MISMATCH', 'Enrollment source does not match its expected SHA-256.');
 
+  const header = await prefixBytes(pathname);
+  const reportFailure = result => logEnrollmentInspectionFailure({
+    result, pathname, byteSize: before.size, temporaryRoot: tempRoot, prefix: header, accountIdHash,
+  });
   const inspection = await runFfmpeg(binary, [
-    ...commonInputArgs(pathname), '-map', '0:v:0', '-frames:v', '0', '-an', '-f', 'null', '-',
+    ...commonInputArgs(pathname, { explode: false }), '-map', '0:v:0', '-frames:v', '0', '-an', '-f', 'null', '-',
   ], remainingTimeout(deadlineAt));
+  if (inspection.code !== 0 || inspection.timedOut || inspection.diagnosticsExceeded) reportFailure(inspection);
   assertInspectionProcess(inspection);
   const streams = inputStreamMetadata(inspection.stderr);
-  const container = detectContainer(await prefixBytes(pathname), streams.inputFormat);
+  const container = detectContainer(header, streams.inputFormat);
   assertSourceContract(streams, container.container);
 
-  const videoDecode = await runFfmpeg(binary, [
-    ...commonInputArgs(pathname), '-map', '0:v:0', '-an', '-threads', '1', '-f', 'null', '-',
-  ], remainingTimeout(deadlineAt));
+  const decodeArgs = explode => [
+    ...commonInputArgs(pathname, { explode }), '-map', '0:v:0', '-an', '-threads', '1', '-f', 'null', '-',
+  ];
+  let decodeMode = 'explode';
+  let videoDecode = await runFfmpeg(binary, decodeArgs(true), remainingTimeout(deadlineAt));
+  if (videoDecode.code !== 0 && !videoDecode.timedOut && !videoDecode.diagnosticsExceeded && isDemuxFailure(videoDecode.stderr)) {
+    decodeMode = 'tolerant';
+    videoDecode = await runFfmpeg(binary, decodeArgs(false), remainingTimeout(deadlineAt));
+  }
+  if (videoDecode.timedOut || videoDecode.diagnosticsExceeded || videoDecode.code !== 0) reportFailure(videoDecode);
   if (videoDecode.timedOut) fail('FFMPEG_TIMEOUT', 'Video decode timed out.');
   if (videoDecode.diagnosticsExceeded) fail('FFMPEG_DIAGNOSTIC_LIMIT', 'Video decode diagnostics exceeded the safe limit.');
   if (videoDecode.code !== 0) fail('VIDEO_DECODE_FAILED', 'Video decode did not complete.');
@@ -493,7 +571,7 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   try {
     const audioPath = join(temporaryDirectory, 'voice.wav');
     const extraction = await runFfmpeg(binary, [
-      ...commonInputArgs(pathname), '-map', '0:a:0', '-vn', '-threads', '1',
+      ...commonInputArgs(pathname, { explode: decodeMode === 'explode' }), '-map', '0:a:0', '-vn', '-threads', '1',
       '-t', String(ENROLLMENT_MEDIA_LIMITS.maxAudioWriteDurationMs / 1_000),
       '-ac', String(ENROLLMENT_MEDIA_LIMITS.audioChannels),
       '-ar', String(ENROLLMENT_MEDIA_LIMITS.audioSampleRate),
@@ -567,7 +645,7 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
       videoStreams: streams.videoStreams,
       audioStreams: streams.audioStreams,
       fullDecode: true,
-      inspectionVersion: publicConnectionlessVersion(),
+      inspectionVersion: publicConnectionlessVersion(decodeMode),
     },
     derivationVersion: DERIVATION_VERSION,
   };

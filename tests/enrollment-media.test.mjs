@@ -14,7 +14,9 @@ import {
   ENROLLMENT_MEDIA_CONSENT_PURPOSE,
   ENROLLMENT_MEDIA_LIMITS,
   EnrollmentMediaError,
+  logEnrollmentInspectionFailure,
   prepareEnrollmentMedia,
+  redactMediaDiagnostics,
 } from '../services/enrollment-media.js';
 
 let workdir;
@@ -471,6 +473,99 @@ test('a variable-frame-rate decode with zero frames or zero duration fails close
   await rejectsWithCode(prepareEnrollmentMedia({ ...request(fixture), ffmpegPath: zeroFrames }), 'FRAME_RATE_UNAVAILABLE');
   await rejectsWithCode(prepareEnrollmentMedia({ ...request(fixture), ffmpegPath: zeroDuration }), 'FRAME_RATE_UNAVAILABLE');
   assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('safari-style fragmented MP4 and live WebM reach audio extraction', async () => {
+  const fragmented = path.join(workdir, 'safari-fragmented.mp4');
+  const liveWebm = path.join(workdir, 'safari-live.webm');
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15:duration=5.5',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.5',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+    '-c:a', 'aac', '-b:a', '64k',
+    '-metadata:s:v:0', 'rotate=90',
+    '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
+    '-frag_duration', '1000000',
+    '-f', 'mp4', fragmented,
+  ]);
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15:duration=5.5',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.5',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '180k',
+    '-c:a', 'libopus', '-b:a', '32k',
+    '-cluster_time_limit', '1000', '-live', '1',
+    '-f', 'webm', liveWebm,
+  ]);
+  for (const fixture of [fragmented, liveWebm]) {
+    const result = await prepareEnrollmentMedia(request(fixture));
+    assert.ok(result.audioBytes > 44);
+    assert.match(result.source.inspectionVersion, /inspect=tolerant\/decode=(?:explode|tolerant)$/);
+  }
+  const mp4 = await readFile(fragmented);
+  assert.equal(mp4.subarray(4, 8).toString('ascii'), 'ftyp');
+  const webm = await readFile(liveWebm);
+  assert.equal(webm.includes(Buffer.from([0x1c, 0x53, 0xbb, 0x6b])), false);
+});
+
+test('inspection failure logs a redacted diagnostic without ids, emails, or file names', async () => {
+  const stderr = [
+    'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from /tmp/lux-enrollment-extract-source-abc/phone-video.mp4:',
+    'Stream #0:0(und): Video: h264 (Baseline)',
+    'Stream #0:1(und): Audio: aac',
+    'owner@example.com 11111111-1111-4111-8111-111111111111',
+    'C:\\Users\\ariel\\secret-clip.mp4',
+  ].join('\n');
+  const tail = redactMediaDiagnostics(stderr, {
+    sourcePath: '/tmp/lux-enrollment-extract-source-abc/phone-video.mp4',
+    temporaryRoot: '/tmp/lux-enrollment-extract-source-abc',
+  });
+  assert.match(tail, /<src>/);
+  assert.match(tail, /<tmp>/);
+  assert.equal(tail.includes('phone-video.mp4'), false);
+  assert.equal(tail.includes('secret-clip'), false);
+  assert.equal(tail.includes('owner@example.com'), false);
+  assert.equal(tail.includes('11111111-1111-4111-8111-111111111111'), false);
+  assert.equal(tail.includes('/tmp/'), false);
+
+  const broken = path.join(workdir, 'broken-ftyp.mp4');
+  const body = Buffer.alloc(32);
+  body.writeUInt32BE(24, 0);
+  body.write('ftypisom', 4);
+  await writeFile(broken, body);
+  const logs = [];
+  const original = console.log;
+  console.log = line => logs.push(String(line));
+  try {
+    await rejectsWithCode(prepareEnrollmentMedia({
+      ...request(broken),
+      accountIdHash: 'a'.repeat(24),
+    }), 'MEDIA_INSPECTION_FAILED');
+  } finally {
+    console.log = original;
+  }
+  const event = logs.map(line => JSON.parse(line)).find(item => item.event === 'enrollment.media.inspection_failed');
+  assert.ok(event);
+  assert.equal(event.accountIdHash, 'a'.repeat(24));
+  assert.equal(event.containerGuess, 'ftyp:isom');
+  assert.equal(event.byteSize, body.length);
+  const serialized = JSON.stringify(event);
+  assert.equal(serialized.includes(broken), false);
+  assert.equal(serialized.includes('broken-ftyp'), false);
+  assert.doesNotMatch(serialized, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  assert.doesNotMatch(serialized, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  const direct = logEnrollmentInspectionFailure({
+    result: { code: 1, signal: null, stderr },
+    pathname: '/tmp/lux-enrollment-extract-source-abc/phone-video.mp4',
+    byteSize: 32,
+    temporaryRoot: '/tmp/lux-enrollment-extract-source-abc',
+    prefix: body,
+    accountIdHash: 'not-a-masked-id',
+    log: () => {},
+  });
+  assert.equal(direct.accountIdHash, undefined);
+  assert.equal(direct.stderrTail.includes('phone-video.mp4'), false);
 });
 
 test('protocol paths are rejected without invoking FFmpeg', async () => {

@@ -16,7 +16,9 @@ import {
   planPhotoDownscale,
   portraitCameraConstraintAttempts,
   portraitCropLayout,
+  preferredRecorderMimeType,
   prefersNativePhotoCapture,
+  recorderFileExtension,
   recordingWallClockSeconds,
   resolveVideoDuration,
   selectSnapshotEncoding,
@@ -25,6 +27,15 @@ import {
   validateVideoFile,
   videoLengthError,
 } from '../public/identity-capture.js';
+
+test('recorder mime order prefers mp4 when both mp4 and webm are supported', () => {
+  assert.equal(preferredRecorderMimeType(() => true), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+  assert.equal(preferredRecorderMimeType(type => String(type).startsWith('video/webm')), 'video/webm;codecs=vp9,opus');
+  assert.equal(preferredRecorderMimeType(() => false), '');
+  assert.equal(recorderFileExtension('video/mp4;codecs=avc1.42E01E,mp4a.40.2'), 'mp4');
+  assert.equal(recorderFileExtension('video/webm;codecs=vp9,opus'), 'webm');
+  assert.equal(recorderFileExtension('video/quicktime'), 'mov');
+});
 
 const limits = Object.freeze({
   maximumSizeInBytes: 100 * 1024 * 1024,
