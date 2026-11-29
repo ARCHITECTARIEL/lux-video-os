@@ -1802,19 +1802,63 @@ function syncCaptureFrame(video = $('#video-live')) {
   fitCaptureStage();
 }
 
+function captureViewport(stage) {
+  const scroller = stage?.closest('fieldset');
+  if (!scroller) return null;
+  const legend = scroller.querySelector('legend');
+  const chromeBottom = ['.wizard-header', '.steps', '.compact-step-status'].reduce((max, selector) => {
+    const el = document.querySelector(selector);
+    if (!el || getComputedStyle(el).display === 'none') return max;
+    return Math.max(max, el.getBoundingClientRect().bottom);
+  }, 0);
+  const actions = document.querySelector('#wizard-actions');
+  const actionsTop = actions && !actions.hidden ? actions.getBoundingClientRect().top : window.innerHeight;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const legendMargin = legend ? parseFloat(getComputedStyle(legend).marginBottom) || 0 : 0;
+  const legendBottom = legend ? legend.getBoundingClientRect().bottom + legendMargin : scrollerRect.top;
+  const visibleTop = Math.max(scrollerRect.top, chromeBottom, legendBottom);
+  const dialog = document.querySelector('#wizard');
+  const dialogBox = dialog?.getBoundingClientRect();
+  const specifiedMax = dialog ? getComputedStyle(dialog).maxHeight : 'none';
+  const dialogMax = specifiedMax.endsWith('px') ? parseFloat(specifiedMax) : (dialogBox?.height || window.innerHeight);
+  const footerHeight = actions && !actions.hidden ? actions.getBoundingClientRect().height : 0;
+  const stretched = Boolean(dialogBox && dialogBox.height >= dialogMax - 2);
+  const growthBottom = dialogBox
+    ? Math.min(window.innerHeight - 8, dialogBox.top + dialogMax - footerHeight)
+    : window.innerHeight - footerHeight;
+  const visibleBottom = stretched
+    ? Math.min(scrollerRect.bottom, window.innerHeight, actionsTop)
+    : Math.min(growthBottom, window.innerHeight - 8);
+  return { scroller, scrollerRect, visibleTop, visibleBottom };
+}
+
 function fitCaptureStage() {
   const stage = $('#video-stage');
   const panel = document.querySelector('[data-panel="2"]');
-  const scroller = stage?.closest('fieldset');
-  if (!stage || !scroller || panel?.dataset.capturing !== 'true') return;
-  const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
+  const view = captureViewport(stage);
+  const capture = stage?.parentElement;
+  if (!stage || !view || !capture || panel?.dataset.capturing !== 'true') return;
   const controls = $('#video-recording-state');
-  const controlsHeight = controls && !controls.hidden ? controls.getBoundingClientRect().height + 16 : 84;
-  const available = Math.max(160, scroller.clientHeight - controlsHeight - 28);
-  const maxHeight = Math.min(available, window.innerHeight * 0.52, 480);
-  const parentWidth = stage.parentElement?.clientWidth || maxHeight;
-  const width = Math.max(120, Math.min(parentWidth, maxHeight * ratio));
+  const controlsVisible = Boolean(controls && !controls.hidden);
+  const lead = Math.max(12, Math.ceil(view.visibleTop - view.scrollerRect.top) + 8);
+  const stackedControls = controlsVisible ? Math.ceil(controls.getBoundingClientRect().height) + 12 : 0;
+  let beside = false;
+  let raw = view.visibleBottom - (view.scrollerRect.top + lead) - stackedControls;
+  if (controlsVisible && raw < 168) {
+    beside = true;
+    raw = view.visibleBottom - (view.scrollerRect.top + lead);
+  }
+  if (beside) capture.dataset.captureLayout = 'beside';
+  else delete capture.dataset.captureLayout;
+  const controlsWidth = beside ? Math.ceil(controls.getBoundingClientRect().width) + 12 : 0;
+  const parentWidth = Math.max(96, capture.clientWidth - controlsWidth);
+  const maxHeight = Math.min(640, Math.max(48, raw));
+  const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
+  const width = Math.min(parentWidth, Math.max(32, maxHeight * ratio));
   const height = Math.min(maxHeight, width / ratio);
+  stage.style.setProperty('--capture-scroll-clear', `${lead}px`);
+  if (beside) capture.style.setProperty('--capture-controls-max', `${Math.round(height)}px`);
+  else capture.style.removeProperty('--capture-controls-max');
   stage.style.width = `${Math.round(width)}px`;
   stage.style.height = `${Math.round(height)}px`;
   stage.style.maxHeight = `${Math.round(height)}px`;
@@ -1822,10 +1866,48 @@ function fitCaptureStage() {
 
 function revealCaptureStage() {
   const stage = $('#video-stage');
-  const scroller = stage?.closest('fieldset');
-  if (!stage || !scroller) return;
-  const delta = stage.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-  scroller.scrollTop += delta - 8;
+  const view = captureViewport(stage);
+  if (!stage || !view) return;
+  const lead = Math.max(12, Math.ceil(view.visibleTop - view.scrollerRect.top) + 8);
+  stage.style.setProperty('--capture-scroll-clear', `${lead}px`);
+  stage.scrollIntoView({ block: 'start', inline: 'nearest' });
+  const scrolling = document.scrollingElement;
+  if (scrolling && scrolling.scrollTop > 0) scrolling.scrollTop = 0;
+  const fresh = captureViewport(stage);
+  if (!fresh) return;
+  const target = Math.max(fresh.visibleTop, fresh.scrollerRect.top) + 8;
+  const overshoot = stage.getBoundingClientRect().top - target;
+  if (overshoot > 1) fresh.scroller.scrollTop += overshoot;
+}
+
+function containCaptureStage() {
+  const stage = $('#video-stage');
+  const view = captureViewport(stage);
+  const panel = document.querySelector('[data-panel="2"]');
+  if (!stage || !view || panel?.dataset.capturing !== 'true') return;
+  const controls = $('#video-recording-state');
+  const beside = stage.parentElement?.dataset.captureLayout === 'beside';
+  const controlsHeight = controls && !controls.hidden && !beside ? Math.ceil(controls.getBoundingClientRect().height) + 8 : 0;
+  const top = stage.getBoundingClientRect().top;
+  const overflow = top + stage.getBoundingClientRect().height + controlsHeight - (view.visibleBottom - 4);
+  if (overflow <= 1) return;
+  const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
+  const height = Math.max(48, stage.getBoundingClientRect().height - overflow);
+  const controlsWidth = beside && controls ? Math.ceil(controls.getBoundingClientRect().width) + 12 : 0;
+  const parentWidth = Math.max(96, (stage.parentElement?.clientWidth || height) - controlsWidth);
+  const width = Math.min(parentWidth, Math.max(32, height * ratio));
+  const nextHeight = Math.min(height, width / ratio);
+  stage.style.width = `${Math.round(width)}px`;
+  stage.style.height = `${Math.round(nextHeight)}px`;
+  stage.style.maxHeight = `${Math.round(nextHeight)}px`;
+  if (beside) stage.parentElement?.style.setProperty('--capture-controls-max', `${Math.round(nextHeight)}px`);
+  revealCaptureStage();
+}
+
+function layoutCaptureStage() {
+  fitCaptureStage();
+  revealCaptureStage();
+  containCaptureStage();
 }
 
 function unbindCaptureResize() {
@@ -1836,10 +1918,7 @@ function unbindCaptureResize() {
 
 function bindCaptureResize() {
   unbindCaptureResize();
-  state.captureResize = () => {
-    fitCaptureStage();
-    revealCaptureStage();
-  };
+  state.captureResize = () => layoutCaptureStage();
   window.addEventListener('resize', state.captureResize);
 }
 
@@ -1847,9 +1926,12 @@ function clearCaptureFrame() {
   const stage = $('#video-stage');
   const live = $('#video-live');
   unbindCaptureResize();
+  stage?.parentElement?.removeAttribute('data-capture-layout');
+  stage?.parentElement?.style.removeProperty('--capture-controls-max');
   if (stage) {
     stage.style.removeProperty('--capture-aspect');
     stage.style.removeProperty('--capture-ratio');
+    stage.style.removeProperty('--capture-scroll-clear');
     stage.style.removeProperty('width');
     stage.style.removeProperty('height');
     stage.style.removeProperty('max-height');
@@ -2123,8 +2205,7 @@ function showLivePreview(stream) {
   syncCaptureFrame(live);
   setCapturing(true);
   bindCaptureResize();
-  fitCaptureStage();
-  revealCaptureStage();
+  layoutCaptureStage();
   live.play?.().catch(() => {});
 }
 
@@ -2149,7 +2230,7 @@ async function startRecording() {
     const countdown = $('#countdown');
     countdown.hidden = false;
     countdown.focus({ preventScroll: true });
-    revealCaptureStage();
+    layoutCaptureStage();
     for (const step of [3, 2, 1]) {
       if (requestToken !== state.captureRequestToken || !$('#wizard').open || state.step !== 2) {
         releaseLiveStream();
@@ -2190,8 +2271,7 @@ async function startRecording() {
     $('#stop-hint').hidden = false;
     $('#video-recording-status').textContent = 'Recording started.';
     $('#recording-time').textContent = 'Recording 0:00';
-    fitCaptureStage();
-    revealCaptureStage();
+    layoutCaptureStage();
     $('#recording-time').focus({ preventScroll: true });
     recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
     recorder.onpause = () => {

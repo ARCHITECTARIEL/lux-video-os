@@ -741,10 +741,12 @@ test('the live picture, face guide, and script band share one stage box', async 
   const shotDir = captureShotDir();
   await page.clock.install();
   const scenes = [
-    { viewport: { width: 390, height: 844 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_align_390x844_portrait.png') },
-    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_align_390x844_landscape.png') },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_align_1280x800_portrait.png') },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_align_1280x800_landscape.png') },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_view_390x844_portrait.png') },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_view_390x844_landscape.png') },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_view_844x390_portrait.png') },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_view_844x390_landscape.png') },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_view_1280x800_portrait.png') },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_view_1280x800_landscape.png') },
   ];
   for (const scene of scenes) {
     await page.setViewportSize(scene.viewport);
@@ -803,34 +805,45 @@ test('the live picture, face guide, and script band share one stage box', async 
     await page.clock.fastForward(3_200);
     await expect(page.locator('#video-recording-state')).toBeVisible();
     const placed = await page.evaluate(() => {
-      const header = document.querySelector('.wizard-header').getBoundingClientRect();
-      const view = document.querySelector('[data-panel="2"]').getBoundingClientRect();
+      const hit = (x, y) => {
+        const el = document.elementFromPoint(x, y);
+        const chrome = el?.closest?.('.wizard-header, .steps, .compact-step-status, legend');
+        return {
+          x, y,
+          id: el?.id || '',
+          tag: el?.tagName || '',
+          onStage: Boolean(el?.closest?.('#video-stage, #teleprompter')),
+          chrome: chrome ? (chrome.id || chrome.tagName) : '',
+        };
+      };
       const band = document.querySelector('#teleprompter').getBoundingClientRect();
       const face = document.querySelector('#face-guide').getBoundingClientRect();
       const stop = document.querySelector('#stop-recording').getBoundingClientRect();
-      const center = { x: face.left + (face.width / 2), y: face.top + (face.height / 2) };
-      const floor = Math.max(header.bottom, view.top);
+      const bandHit = hit(band.left + (band.width / 2), band.top + (band.height / 2));
+      const faceHit = hit(face.left + (face.width / 2), face.top + (face.height / 2));
+      const stopHit = hit(stop.left + (stop.width / 2), stop.top + (stop.height / 2));
       return {
-        bandTop: band.top,
-        bandBottom: band.bottom,
-        center,
-        stopTop: stop.top,
-        stopBottom: stop.bottom,
-        floor,
-        viewBottom: view.bottom,
-        bandHeight: band.height,
-        stopHeight: stop.height,
+        bandHit,
+        faceHit,
+        stopHit,
+        stop: { top: stop.top, right: stop.right, bottom: stop.bottom, left: stop.left, width: stop.width, height: stop.height },
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
       };
     });
-    expect(placed.bandHeight).toBeGreaterThan(8);
-    expect(placed.bandTop).toBeGreaterThanOrEqual(placed.floor - 1);
-    expect(placed.bandBottom).toBeLessThanOrEqual(placed.viewBottom + 1);
-    expect(placed.center.y).toBeGreaterThan(placed.floor);
-    expect(placed.center.y).toBeLessThan(placed.viewBottom);
-    expect(placed.stopHeight).toBeGreaterThan(8);
-    expect(placed.stopTop).toBeGreaterThanOrEqual(placed.floor - 1);
-    expect(placed.stopBottom).toBeLessThanOrEqual(placed.viewBottom + 1);
-    await page.locator('#video-stage').screenshot({ path: scene.shot });
+    expect(placed.bandHit.onStage, JSON.stringify(placed.bandHit)).toBe(true);
+    expect(placed.bandHit.chrome, JSON.stringify(placed.bandHit)).toBe('');
+    expect(placed.faceHit.onStage, JSON.stringify(placed.faceHit)).toBe(true);
+    expect(placed.faceHit.chrome, JSON.stringify(placed.faceHit)).toBe('');
+    expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
+    expect(placed.stopHit.chrome, JSON.stringify(placed.stopHit)).toBe('');
+    expect(placed.stop.height).toBeGreaterThan(8);
+    expect(placed.stop.width).toBeGreaterThan(8);
+    expect(placed.stop.top).toBeGreaterThanOrEqual(0);
+    expect(placed.stop.left).toBeGreaterThanOrEqual(0);
+    expect(placed.stop.right).toBeLessThanOrEqual(placed.innerWidth + 1);
+    expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
+    await page.screenshot({ path: scene.shot });
   }
 });
 
