@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 
@@ -730,13 +731,20 @@ test('Given a recording in progress, When Back is tapped, Then Record and Choose
   await expect(page.locator('#video-placeholder')).toBeVisible();
 });
 
+function captureShotDir() {
+  const dir = process.env.LUX_E2E_ARTIFACT_DIR || join(process.cwd(), 'test-results', 'capture-align');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 test('the live picture, face guide, and script band share one stage box', async ({ page }) => {
-  mkdirSync('/opt/cursor/artifacts', { recursive: true });
+  const shotDir = captureShotDir();
+  await page.clock.install();
   const scenes = [
-    { viewport: { width: 390, height: 844 }, camera: { width: 1080, height: 1920 }, shot: '/opt/cursor/artifacts/capture_align_390x844_portrait.png' },
-    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, shot: '/opt/cursor/artifacts/capture_align_390x844_landscape.png' },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1080, height: 1920 }, shot: '/opt/cursor/artifacts/capture_align_1280x800_portrait.png' },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, shot: '/opt/cursor/artifacts/capture_align_1280x800_landscape.png' },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_align_390x844_portrait.png') },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_align_390x844_landscape.png') },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1080, height: 1920 }, shot: join(shotDir, 'capture_align_1280x800_portrait.png') },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, shot: join(shotDir, 'capture_align_1280x800_landscape.png') },
   ];
   for (const scene of scenes) {
     await page.setViewportSize(scene.viewport);
@@ -792,6 +800,36 @@ test('the live picture, face guide, and script band share one stage box', async 
     expect(layout.faceCenter.y).toBeLessThan(layout.live.bottom);
     expect(layout.fit).toBe('cover');
     expect(layout.previewFit).toBe('contain');
+    await page.clock.fastForward(3_200);
+    await expect(page.locator('#video-recording-state')).toBeVisible();
+    const placed = await page.evaluate(() => {
+      const header = document.querySelector('.wizard-header').getBoundingClientRect();
+      const view = document.querySelector('[data-panel="2"]').getBoundingClientRect();
+      const band = document.querySelector('#teleprompter').getBoundingClientRect();
+      const face = document.querySelector('#face-guide').getBoundingClientRect();
+      const stop = document.querySelector('#stop-recording').getBoundingClientRect();
+      const center = { x: face.left + (face.width / 2), y: face.top + (face.height / 2) };
+      const floor = Math.max(header.bottom, view.top);
+      return {
+        bandTop: band.top,
+        bandBottom: band.bottom,
+        center,
+        stopTop: stop.top,
+        stopBottom: stop.bottom,
+        floor,
+        viewBottom: view.bottom,
+        bandHeight: band.height,
+        stopHeight: stop.height,
+      };
+    });
+    expect(placed.bandHeight).toBeGreaterThan(8);
+    expect(placed.bandTop).toBeGreaterThanOrEqual(placed.floor - 1);
+    expect(placed.bandBottom).toBeLessThanOrEqual(placed.viewBottom + 1);
+    expect(placed.center.y).toBeGreaterThan(placed.floor);
+    expect(placed.center.y).toBeLessThan(placed.viewBottom);
+    expect(placed.stopHeight).toBeGreaterThan(8);
+    expect(placed.stopTop).toBeGreaterThanOrEqual(placed.floor - 1);
+    expect(placed.stopBottom).toBeLessThanOrEqual(placed.viewBottom + 1);
     await page.locator('#video-stage').screenshot({ path: scene.shot });
   }
 });

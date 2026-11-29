@@ -1799,14 +1799,60 @@ function syncCaptureFrame(video = $('#video-live')) {
     stage.style.setProperty('--capture-aspect', `${width} / ${height}`);
     stage.style.setProperty('--capture-ratio', String(width / height));
   }
+  fitCaptureStage();
+}
+
+function fitCaptureStage() {
+  const stage = $('#video-stage');
+  const panel = document.querySelector('[data-panel="2"]');
+  const scroller = stage?.closest('fieldset');
+  if (!stage || !scroller || panel?.dataset.capturing !== 'true') return;
+  const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
+  const controls = $('#video-recording-state');
+  const controlsHeight = controls && !controls.hidden ? controls.getBoundingClientRect().height + 16 : 84;
+  const available = Math.max(160, scroller.clientHeight - controlsHeight - 28);
+  const maxHeight = Math.min(available, window.innerHeight * 0.52, 480);
+  const parentWidth = stage.parentElement?.clientWidth || maxHeight;
+  const width = Math.max(120, Math.min(parentWidth, maxHeight * ratio));
+  const height = Math.min(maxHeight, width / ratio);
+  stage.style.width = `${Math.round(width)}px`;
+  stage.style.height = `${Math.round(height)}px`;
+  stage.style.maxHeight = `${Math.round(height)}px`;
+}
+
+function revealCaptureStage() {
+  const stage = $('#video-stage');
+  const scroller = stage?.closest('fieldset');
+  if (!stage || !scroller) return;
+  const delta = stage.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  scroller.scrollTop += delta - 8;
+}
+
+function unbindCaptureResize() {
+  if (!state.captureResize) return;
+  window.removeEventListener('resize', state.captureResize);
+  state.captureResize = null;
+}
+
+function bindCaptureResize() {
+  unbindCaptureResize();
+  state.captureResize = () => {
+    fitCaptureStage();
+    revealCaptureStage();
+  };
+  window.addEventListener('resize', state.captureResize);
 }
 
 function clearCaptureFrame() {
   const stage = $('#video-stage');
   const live = $('#video-live');
+  unbindCaptureResize();
   if (stage) {
     stage.style.removeProperty('--capture-aspect');
     stage.style.removeProperty('--capture-ratio');
+    stage.style.removeProperty('width');
+    stage.style.removeProperty('height');
+    stage.style.removeProperty('max-height');
   }
   if (live) {
     live.onloadedmetadata = null;
@@ -2076,6 +2122,9 @@ function showLivePreview(stream) {
   renderTeleprompter(0);
   syncCaptureFrame(live);
   setCapturing(true);
+  bindCaptureResize();
+  fitCaptureStage();
+  revealCaptureStage();
   live.play?.().catch(() => {});
 }
 
@@ -2099,7 +2148,8 @@ async function startRecording() {
     showLivePreview(stream);
     const countdown = $('#countdown');
     countdown.hidden = false;
-    countdown.focus();
+    countdown.focus({ preventScroll: true });
+    revealCaptureStage();
     for (const step of [3, 2, 1]) {
       if (requestToken !== state.captureRequestToken || !$('#wizard').open || state.step !== 2) {
         releaseLiveStream();
@@ -2140,7 +2190,9 @@ async function startRecording() {
     $('#stop-hint').hidden = false;
     $('#video-recording-status').textContent = 'Recording started.';
     $('#recording-time').textContent = 'Recording 0:00';
-    $('#recording-time').focus();
+    fitCaptureStage();
+    revealCaptureStage();
+    $('#recording-time').focus({ preventScroll: true });
     recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
     recorder.onpause = () => {
       if (state.recorder === recorderState && recorderState.pauseStartedAt == null) recorderState.pauseStartedAt = Date.now();

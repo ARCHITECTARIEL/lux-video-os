@@ -28,11 +28,46 @@ import {
   videoLengthError,
 } from '../public/identity-capture.js';
 
-test('recorder mime order prefers mp4 when both mp4 and webm are supported', () => {
-  assert.equal(preferredRecorderMimeType(() => true), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
-  assert.equal(preferredRecorderMimeType(type => String(type).startsWith('video/webm')), 'video/webm;codecs=vp9,opus');
-  assert.equal(preferredRecorderMimeType(() => false), '');
+test('recorder mime order stays on codec pairs the server accepts', () => {
+  const choose = supported => preferredRecorderMimeType(type => supported.has(type));
+  const safari = new Set([
+    'video/mp4',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a',
+  ]);
+  const chromeWithAac = new Set([
+    ...safari,
+    'video/mp4;codecs=avc1,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ]);
+  const chromeWithoutAac = new Set([
+    'video/mp4',
+    'video/mp4;codecs=avc1,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ]);
+  const chromeWebmOnly = new Set([
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ]);
+  const firefox = new Set(['video/webm', 'video/webm;codecs=vp8,opus']);
+  assert.equal(choose(safari), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+  assert.equal(choose(chromeWithAac), 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+  assert.equal(choose(chromeWithoutAac), 'video/mp4;codecs=avc1,opus');
+  assert.equal(choose(chromeWebmOnly), 'video/webm;codecs=vp9,opus');
+  assert.equal(choose(firefox), 'video/webm;codecs=vp8,opus');
+  assert.equal(choose(new Set(['video/mp4', 'video/webm'])), '');
+  for (const chosen of [choose(safari), choose(chromeWithAac), choose(chromeWithoutAac), choose(chromeWebmOnly), choose(firefox)]) {
+    assert.notEqual(chosen, 'video/mp4');
+    assert.match(chosen, /codecs=/);
+  }
   assert.equal(recorderFileExtension('video/mp4;codecs=avc1.42E01E,mp4a.40.2'), 'mp4');
+  assert.equal(recorderFileExtension('video/mp4;codecs=avc1,opus'), 'mp4');
   assert.equal(recorderFileExtension('video/webm;codecs=vp9,opus'), 'webm');
   assert.equal(recorderFileExtension('video/quicktime'), 'mov');
 });

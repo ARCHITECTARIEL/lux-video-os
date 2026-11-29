@@ -549,6 +549,7 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   max-height: min(72dvh, 640px);
   aspect-ratio: var(--capture-aspect);
   margin-inline: auto;
+  scroll-margin-top: 12px;
 }
 [data-panel="2"][data-capturing] #video-live {
   position: absolute;

@@ -1,11 +1,13 @@
 export const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+// Each candidate names a codec pair the enrollment allow-list accepts.
+// Bare video/mp4 is omitted: Chrome without an AAC encoder reports it as
+// supported and then records VP9, which the server rejects.
 export const RECORDER_MIME_CANDIDATES = Object.freeze([
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
   'video/mp4;codecs=avc1,mp4a',
-  'video/mp4',
+  'video/mp4;codecs=avc1,opus',
   'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
-  'video/webm',
 ]);
 
 export function preferredRecorderMimeType(isTypeSupported) {

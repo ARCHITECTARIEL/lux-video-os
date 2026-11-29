@@ -568,6 +568,46 @@ test('inspection failure logs a redacted diagnostic without ids, emails, or file
   assert.equal(direct.stderrTail.includes('phone-video.mp4'), false);
 });
 
+test('inspection diagnostics omit camera-roll title, artist, and location', async () => {
+  const tagged = path.join(workdir, 'tagged-roll.mp4');
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=10:duration=1',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac',
+    '-metadata', 'title=Summer Trip',
+    '-metadata', 'artist=Ariel Example',
+    '-metadata', 'location=+37.3317-122.0308/',
+    '-metadata', 'comment=private beach note',
+    '-f', 'mp4', tagged,
+  ]);
+  const probe = spawnSync(ffmpegPath, ['-hide_banner', '-i', tagged, '-f', 'null', '-'], { encoding: 'utf8' });
+  const raw = String(probe.stderr || '');
+  assert.match(raw, /Summer Trip/);
+  assert.match(raw, /Ariel Example/);
+  const tail = redactMediaDiagnostics(raw, { sourcePath: tagged, temporaryRoot: workdir });
+  for (const secret of ['Summer Trip', 'Ariel Example', 'private beach note', '37.3317', '122.0308', 'location']) {
+    assert.equal(tail.includes(secret), false, secret);
+  }
+  assert.equal(tail.includes(tagged), false);
+  assert.ok(tail.split('\n').every(line => line.length <= 160));
+  const logged = logEnrollmentInspectionFailure({
+    result: { code: 1, signal: null, stderr: raw },
+    pathname: tagged,
+    byteSize: 32,
+    temporaryRoot: workdir,
+    prefix: await readFile(tagged),
+    log: () => {},
+  });
+  const serialized = JSON.stringify(logged);
+  assert.equal(serialized.includes('Summer Trip'), false);
+  assert.equal(serialized.includes('Ariel Example'), false);
+  assert.equal(serialized.includes('private beach note'), false);
+  assert.equal(serialized.includes('37.3317'), false);
+  assert.equal(serialized.includes(tagged), false);
+});
+
 test('protocol paths are rejected without invoking FFmpeg', async () => {
   const sourceSha256 = 'b'.repeat(64);
   await rejectsWithCode(prepareEnrollmentMedia({

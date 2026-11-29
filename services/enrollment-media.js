@@ -456,16 +456,44 @@ function maskedAccountId(value) {
   return /^[a-f0-9]{24}$/.test(String(value || '')) ? String(value) : undefined;
 }
 
+const METADATA_KEY = /^(?:title|artist|album|album_artist|comment|comments|description|synopsis|location|location-eng|copyright|composer|genre|encoder|handler_name|creation_time|date|make|model|software|com\.apple\.[A-Za-z0-9_.]+|©[a-z]{3})$/i;
+
+function stripMediaMetadata(text) {
+  const kept = [];
+  let inMetadata = false;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (/^\s*Metadata:\s*$/i.test(line)) {
+      inMetadata = true;
+      continue;
+    }
+    if (inMetadata) {
+      if (/^\s*Duration:/i.test(line) || /^\s*Stream\s+#/i.test(line) || (line.trim() && !/^\s/.test(line))) inMetadata = false;
+      else continue;
+    }
+    const field = /^\s*([A-Za-z0-9_.:©-]+)\s*:/.exec(line);
+    if (field && METADATA_KEY.test(field[1])) continue;
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+function capDiagnosticLine(line) {
+  const text = String(line || '');
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+}
+
 export function redactMediaDiagnostics(stderr, { sourcePath = '', temporaryRoot = '' } = {}) {
-  let text = String(stderr || '');
+  let text = stripMediaMetadata(stderr);
   if (sourcePath) text = text.split(sourcePath).join('<src>');
   if (temporaryRoot) text = text.split(temporaryRoot).join('<tmp>');
   text = text.replace(/[A-Za-z]:\\(?:[^\\\r\n'"]+\\)*[^\\\r\n'"]+/g, '<tmp>');
   text = text.replace(/(^|[\s'"=])(\/(?:[^/\s'"]+\/)*[^/\s'"]+)/gm, (full, lead) => `${lead}<tmp>`);
+  text = text.replace(/[+-]\d{1,3}\.\d+\s*[+-]\d{1,3}\.\d+(?:\/[+-]?\d+(?:\.\d+)?)?/g, '<loc>');
+  text = text.replace(/\b-?\d{1,3}\.\d{3,},\s*-?\d{1,3}\.\d{3,}\b/g, '<loc>');
   text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<redacted>');
   text = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, '<redacted>');
-  const lines = text.split(/\r?\n/).filter(line => line.trim().length);
-  return lines.slice(-20).join('\n');
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-20).map(capDiagnosticLine);
+  return lines.join('\n').slice(0, 1600);
 }
 
 function containerGuessFromMagic(buffer) {
