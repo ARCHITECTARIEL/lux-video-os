@@ -1556,6 +1556,32 @@ test('a failed enrollment with no retry stops the spinner and shows recovery act
   expect(detailReads).toBe(readsAfterPaint);
 });
 
+test('a non-retryable failed setup offers Start over and then lets Create begin again', async ({ page }) => {
+  const failed = enrollment('FAILED', {
+    failure: { code: 'MEDIA_INSPECTION_FAILED', message: 'This video could not be read.', retryable: false },
+    retry: null,
+  });
+  const mock = await mockApp(page, { initialEnrollment: failed });
+  await page.goto('/identity.html');
+  await page.getByRole('button', { name: 'Continue setup' }).click();
+  const recovery = page.locator('#enrollment-recovery');
+  await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toBeHidden();
+  await expect(recovery.getByRole('button', { name: 'Cancel setup' })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: 'Start over' })).toBeVisible();
+  await recovery.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.locator('[data-panel="1"]')).toBeVisible();
+  await expect(page.locator('#photo-input')).toBeVisible();
+  expect(mock.calls.some(call => call.endpoint === 'enrollments' && call.body.action === 'retry')).toBe(false);
+  expect(mock.calls.some(call => call.endpoint === 'enrollments' && call.body.action === 'revoke')).toBe(true);
+  await page.locator('#close-wizard').click();
+  await expect(page.locator('#enrollment-resume')).toBeHidden();
+  await page.getByRole('button', { name: 'Create your first identity' }).click();
+  await expect(page.locator('#wizard')).toBeVisible();
+  await expect(page.locator('[data-panel="1"]')).toBeVisible();
+  await expect(page.locator('#wizard-status')).not.toContainText('Continue or cancel the saved setup');
+  expect(mock.calls.some(call => call.endpoint === 'enrollments' && call.body.action === 'retry')).toBe(false);
+});
+
 test('wizard remains keyboard-contained and restores focus', async ({ page }) => {
   await mockApp(page);
   await page.goto('/identity.html');

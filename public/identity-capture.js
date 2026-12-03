@@ -59,9 +59,28 @@ export function metadataDurationNeedsSeek(duration) {
   return !isUsableDuration(duration);
 }
 
-export function resolveVideoDuration({ metadataDuration = null, wallClockDuration = null } = {}) {
-  if (isUsableDuration(metadataDuration)) return { duration: metadataDuration, source: 'metadata' };
-  if (isUsableDuration(wallClockDuration)) return { duration: wallClockDuration, source: 'wall-clock' };
+const DURATION_AGREEMENT_SECONDS = 1.5;
+
+export function resolveVideoDuration({
+  metadataDuration = null,
+  wallClockDuration = null,
+  minimumDurationSeconds = 5,
+  maximumDurationSeconds = 60,
+} = {}) {
+  const limits = { minimumDurationSeconds, maximumDurationSeconds };
+  const metadataOk = isUsableDuration(metadataDuration);
+  const wallOk = isUsableDuration(wallClockDuration);
+  if (wallOk && metadataOk) {
+    const agrees = Math.abs(metadataDuration - wallClockDuration) <= DURATION_AGREEMENT_SECONDS;
+    const metadataPasses = videoLengthError(metadataDuration, limits) == null;
+    const wallPasses = videoLengthError(wallClockDuration, limits) == null;
+    if (agrees && metadataPasses) return { duration: metadataDuration, source: 'metadata' };
+    if (!metadataPasses && wallPasses) return { duration: wallClockDuration, source: 'wall-clock' };
+    if (!agrees) return { duration: wallClockDuration, source: 'wall-clock' };
+    return { duration: metadataDuration, source: 'metadata' };
+  }
+  if (wallOk) return { duration: wallClockDuration, source: 'wall-clock' };
+  if (metadataOk) return { duration: metadataDuration, source: 'metadata' };
   return { duration: null, source: 'unreadable' };
 }
 
@@ -308,6 +327,8 @@ export function inspectVideoFile(file, {
       video.ondurationchange = null;
       video.ontimeupdate = null;
       video.onseeked = null;
+      video.onresize = null;
+      video.onloadeddata = null;
       try { video.removeAttribute?.('src'); } catch { /* the element is being discarded */ }
       try { video.load?.(); } catch { /* already detached */ }
       try { revokeObjectURL(url); } catch { /* the object URL was already released */ }
@@ -337,6 +358,19 @@ export function inspectVideoFile(file, {
       finish(new Error(metadataSeen ? UNREADABLE_VIDEO_LENGTH_MESSAGE : VIDEO_READ_TIMEOUT_MESSAGE));
     }, timeoutMs);
 
+    const armWallClock = duration => {
+      if (video.videoWidth && video.videoHeight) {
+        succeed(duration, 'wall-clock');
+        return;
+      }
+      phase = 'waiting-dimensions';
+      const ready = () => {
+        if (!settled && video.videoWidth && video.videoHeight) succeed(duration, 'wall-clock');
+      };
+      video.onresize = ready;
+      video.onloadeddata = ready;
+    };
+
     const onSeekSignal = () => {
       if (settled) return;
       const duration = video.duration;
@@ -359,15 +393,15 @@ export function inspectVideoFile(file, {
       if (settled) return;
       metadataSeen = true;
       const duration = video.duration;
-      if (isUsableDuration(duration)) {
-        succeed(duration, 'metadata');
+      const choice = resolveVideoDuration({ metadataDuration: duration, wallClockDuration: wallClockDurationSeconds });
+      if (choice.source === 'wall-clock') {
+        // A finite but wrong Safari MP4 duration must not beat the recording timer,
+        // and a known wall clock must not seek to 1e101 while dimensions are still 0.
+        armWallClock(choice.duration);
         return;
       }
-      // Chrome MediaRecorder reports Infinity. A known wall clock is the length;
-      // do not seek to 1e101 or wait out the 12 second metadata timeout.
-      const fallback = resolveVideoDuration({ metadataDuration: duration, wallClockDuration: wallClockDurationSeconds });
-      if (fallback.source === 'wall-clock' && video.videoWidth && video.videoHeight) {
-        succeed(fallback.duration, fallback.source);
+      if (choice.source === 'metadata') {
+        succeed(choice.duration, 'metadata');
         return;
       }
       phase = 'seeking';
@@ -377,7 +411,7 @@ export function inspectVideoFile(file, {
       try {
         video.currentTime = SEEK_TO_END_SECONDS;
       } catch {
-        if (fallback.duration != null && video.videoWidth && video.videoHeight) succeed(fallback.duration, fallback.source);
+        /* the element refused the seek; the timeout reports an unreadable length */
       }
     };
     video.onerror = () => {

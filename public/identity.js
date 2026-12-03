@@ -2313,7 +2313,9 @@ async function startRecording() {
       await handleVideoFile(file, $('#record-button'), { wallClockDurationSeconds });
     };
     recorderState.startedAt = Date.now();
-    recorder.start(1_000);
+    const recordedType = String(recorder.mimeType || mimeType || '').split(';', 1)[0];
+    if (recordedType === 'video/mp4') recorder.start();
+    else recorder.start(1_000);
     paintRecordingTimer();
     state.recordingTimer = setInterval(paintRecordingTimer, 200);
   } catch (error) {

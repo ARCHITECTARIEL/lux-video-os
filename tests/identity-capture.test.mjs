@@ -95,6 +95,8 @@ function controllableVideo(width = 640, height = 480) {
     ondurationchange: null,
     ontimeupdate: null,
     onseeked: null,
+    onresize: null,
+    onloadeddata: null,
     load() {},
     removeAttribute() { this.src = ''; },
   };
@@ -130,7 +132,11 @@ test('duration helpers treat Infinity, NaN, and zero as unreadable and keep a po
       source: 'wall-clock',
     });
   }
-  assert.deepEqual(resolveVideoDuration({ metadataDuration: 12, wallClockDuration: 3 }), { duration: 12, source: 'metadata' });
+  assert.deepEqual(resolveVideoDuration({ metadataDuration: 12, wallClockDuration: 12.4 }), { duration: 12, source: 'metadata' });
+  assert.deepEqual(resolveVideoDuration({ metadataDuration: 12, wallClockDuration: 3 }), { duration: 3, source: 'wall-clock' });
+  assert.deepEqual(resolveVideoDuration({ metadataDuration: 1, wallClockDuration: 15 }), { duration: 15, source: 'wall-clock' });
+  assert.deepEqual(resolveVideoDuration({ metadataDuration: 1e101, wallClockDuration: 15 }), { duration: 15, source: 'wall-clock' });
+  assert.deepEqual(resolveVideoDuration({ metadataDuration: 15 }), { duration: 15, source: 'metadata' });
   assert.deepEqual(resolveVideoDuration({ metadataDuration: Number.POSITIVE_INFINITY, wallClockDuration: 0 }), {
     duration: null,
     source: 'unreadable',
@@ -356,9 +362,9 @@ test('Given a Chrome WebM with duration Infinity and a wall clock, When metadata
   }
 });
 
-test('Given a Safari MP4 with a finite duration, When a wall clock is also known, Then metadata wins', async () => {
+test('Given a Safari MP4 whose duration agrees with the timer, When metadata loads, Then metadata wins', async () => {
   const video = controllableVideo(1920, 1080);
-  const options = inspectionDouble(video, { wallClockDurationSeconds: 4 });
+  const options = inspectionDouble(video, { wallClockDurationSeconds: 11 });
   const pending = inspectVideoFile(videoFile({ type: 'video/mp4', name: 'clip.mp4' }), options);
   video.duration = 11.4;
   video.onloadedmetadata();
@@ -367,6 +373,35 @@ test('Given a Safari MP4 with a finite duration, When a wall clock is also known
   assert.equal(result.durationSource, 'metadata');
   assert.equal(result.width, 1920);
   assert.equal(video.currentTime, 0);
+});
+
+test('a 15 second recording passes when Safari reports 1s, 0, Infinity, NaN, or a seek duration', async () => {
+  for (const reported of [1, 0, Number.POSITIVE_INFINITY, Number.NaN, 1e101]) {
+    const video = controllableVideo(0, 0);
+    const options = inspectionDouble(video, { wallClockDurationSeconds: 15 });
+    const pending = inspectVideoFile(videoFile({ type: 'video/mp4', name: 'clip.mp4' }), options);
+    video.duration = reported;
+    video.onloadedmetadata();
+    assert.equal(video.currentTime, 0);
+    video.videoWidth = 1920;
+    video.videoHeight = 1080;
+    video.onresize();
+    const result = await pending;
+    assert.equal(result.duration, 15);
+    assert.equal(result.durationSource, 'wall-clock');
+    assert.equal(result.width, 1920);
+    assert.equal(result.height, 1080);
+    assert.equal(options.revoked(), 1);
+  }
+
+  const unread = controllableVideo(0, 0);
+  const unreadOptions = inspectionDouble(unread, { wallClockDurationSeconds: 15 });
+  const unreadPending = inspectVideoFile(videoFile({ type: 'video/mp4' }), unreadOptions);
+  unread.duration = 1;
+  unread.onloadedmetadata();
+  assert.equal(unread.currentTime, 0);
+  unreadOptions.expire();
+  await assert.rejects(unreadPending, error => error.message === UNREADABLE_VIDEO_LENGTH_MESSAGE);
 });
 
 test('inspectVideoFile uses the recording wall clock when the seek never yields a finite duration', async () => {
@@ -411,7 +446,10 @@ test('validateVideoFile accepts in-range durations and names too-short, too-long
   assert.equal(finite.duration, 12);
   assert.equal((await validateWith(5)).duration, 5);
   assert.equal((await validateWith(60)).duration, 60);
-  assert.equal((await validateWith(12, { wallClockDurationSeconds: 2 })).durationSource, 'metadata');
+  assert.equal((await validateWith(12, { wallClockDurationSeconds: 12.4 })).durationSource, 'metadata');
+  assert.equal((await validateWith(1, { wallClockDurationSeconds: 15 })).duration, 15);
+  assert.equal((await validateWith(1, { wallClockDurationSeconds: 15 })).durationSource, 'wall-clock');
+  await assert.rejects(validateWith(3), error => error.message === 'This video is 3.0 seconds. Record at least 5 seconds.');
 
   await assert.rejects(validateWith(3.2), error => error.message === 'This video is 3.2 seconds. Record at least 5 seconds.');
   await assert.rejects(validateWith(72), error => error.message === 'This video is 72.0 seconds. Keep it under 60 seconds.');
