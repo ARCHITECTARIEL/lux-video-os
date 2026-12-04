@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
@@ -14,7 +14,9 @@ import {
   ENROLLMENT_MEDIA_CONSENT_PURPOSE,
   ENROLLMENT_MEDIA_LIMITS,
   EnrollmentMediaError,
+  logEnrollmentInspectionFailure,
   prepareEnrollmentMedia,
+  redactMediaDiagnostics,
 } from '../services/enrollment-media.js';
 
 let workdir;
@@ -35,6 +37,8 @@ let excessiveFrameRate;
 let excessivePixelArea;
 let excessivePixelRate;
 let longCompressedAudio;
+let durationlessWebm;
+let durationlessShortWebm;
 
 function runFfmpeg(args, timeout = 90_000) {
   const result = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...args], {
@@ -122,6 +126,8 @@ before(async () => {
   excessivePixelArea = path.join(workdir, 'excessive-pixel-area.mp4');
   excessivePixelRate = path.join(workdir, 'excessive-pixel-rate.mp4');
   longCompressedAudio = path.join(workdir, 'long-compressed-audio.webm');
+  durationlessWebm = path.join(workdir, 'durationless.webm');
+  durationlessShortWebm = path.join(workdir, 'durationless-short.webm');
 
   makeMp4(baseMp4);
   runFfmpeg(['-display_rotation', '90', '-i', baseMp4, '-map', '0', '-c', 'copy', '-f', 'mp4', validPayload]);
@@ -166,7 +172,27 @@ before(async () => {
     '-cpu-used', '8', '-b:v', '80k', '-c:a', 'libopus', '-b:a', '12k',
     '-live', '1', '-f', 'webm', longCompressedAudio,
   ]);
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=10:duration=5.2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.2',
+    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libvpx', '-deadline', 'realtime',
+    '-cpu-used', '8', '-b:v', '40k', '-c:a', 'libopus', '-shortest', '-live', '1',
+    '-f', 'webm', durationlessWebm,
+  ]);
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=10:duration=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libvpx', '-deadline', 'realtime',
+    '-cpu-used', '8', '-b:v', '40k', '-c:a', 'libopus', '-shortest', '-live', '1',
+    '-f', 'webm', durationlessShortWebm,
+  ]);
 });
+
+function webmHeaderDeclaresDuration(buffer) {
+  const cluster = buffer.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]));
+  const header = cluster > 0 ? buffer.subarray(0, cluster) : buffer.subarray(0, Math.min(buffer.length, 4096));
+  return header.includes(Buffer.from([0x44, 0x89]));
+}
 
 after(async () => {
   await rm(workdir, { recursive: true, force: true });
@@ -199,6 +225,26 @@ test('real MP4 bytes with an unrelated extension produce compatible bounded enro
   assert.equal(identityUpload.codec, 'pcm-16');
   assert.equal(identityUpload.channels, 1);
   assert.equal(identityUpload.sampleRate, 16_000);
+  assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('a WebM without a container Duration element is timed from decoded timestamps', async () => {
+  const bytes = await readFile(durationlessWebm);
+  assert.equal(webmHeaderDeclaresDuration(bytes), false);
+  const result = await prepareEnrollmentMedia(request(durationlessWebm));
+  assert.equal(result.source.container, 'webm');
+  assert.equal(result.source.mimeType, 'video/webm');
+  assert.equal(result.source.videoCodec, 'vp8');
+  assert.equal(result.source.audioCodec, 'opus');
+  assert.ok(result.source.videoDurationMs >= ENROLLMENT_MEDIA_LIMITS.minDurationMs);
+  assert.ok(result.source.videoDurationMs <= ENROLLMENT_MEDIA_LIMITS.maxDurationMs);
+  assert.ok(result.durationMs >= 5_000 && result.durationMs <= 6_000);
+  assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('a short WebM without a container Duration element still fails the 5 second minimum', async () => {
+  assert.equal(webmHeaderDeclaresDuration(await readFile(durationlessShortWebm)), false);
+  await rejectsWithCode(prepareEnrollmentMedia(request(durationlessShortWebm)), 'DURATION_MINIMUM');
   assert.deepEqual(await readdir(extractionRoot), []);
 });
 
@@ -307,6 +353,259 @@ test('unsupported codecs and mismatched stream durations are never normalized in
   await rejectsWithCode(prepareEnrollmentMedia(request(unsupportedCodec)), 'VIDEO_CODEC_UNSUPPORTED');
   await rejectsWithCode(prepareEnrollmentMedia(request(streamDurationMismatch)), 'STREAM_DURATION_MISMATCH');
   assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+function withoutDefaultDuration(bytes) {
+  const source = Buffer.from(bytes);
+  const at = source.indexOf(Buffer.from([0x23, 0xe3, 0x83]));
+  // Variable timestamps can already omit DefaultDuration. A constant rate
+  // still writes it, and that element is what makes ffmpeg print an fps token.
+  if (at < 0) return source;
+  const sizeByte = source[at + 3];
+  assert.equal(sizeByte & 0xc0, 0x80);
+  const total = 3 + 1 + (sizeByte & 0x7f);
+  const replacement = Buffer.alloc(total);
+  replacement[0] = 0xec;
+  replacement[1] = 0x80 | (total - 2);
+  replacement.copy(source, at);
+  return source;
+}
+
+function videoProbeLine(pathname) {
+  const result = spawnSync(ffmpegPath, [
+    '-hide_banner', '-nostdin', '-nostats', '-i', pathname,
+    '-map', '0:v:0', '-frames:v', '0', '-an', '-f', 'null', '-',
+  ], { encoding: 'utf8', timeout: 30_000, windowsHide: true, shell: false });
+  const input = String(result.stderr || '').split('Stream mapping:')[0];
+  const line = input.split(/\r?\n/).find(item => /:\s*Video:\s*/.test(item));
+  assert.ok(line, result.stderr || 'inspection produced no video stream line');
+  return line;
+}
+
+function assertChromeStyleProbe(line) {
+  assert.match(line, /1k tbr/i);
+  assert.match(line, /1k tbn/i);
+  assert.doesNotMatch(line, /\bfps\b/i);
+  assert.doesNotMatch(line, /\d+(?:\.\d+)?\s+fps/i);
+}
+
+async function makeVariableTimestampWebm(output) {
+  // Millisecond timestamps that do not sit on a 24/25/30 fps grid. ffmpeg
+  // then has no numeric fps token and prints Chrome's "1k tbr, 1k tbn".
+  const timestampsMs = [0, 137, 409, 580, 1003, 1411, 1907, 2333, 3011, 3449, 4103, 4700, 5309, 5900];
+  const select = timestampsMs.map(stamp => `eq(n\\,${stamp})`).join('+');
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'color=c=0x224466:s=160x120:r=1000:d=6.2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6.05',
+    '-filter_complex', `[0:v]select='${select}',setpts=PTS-STARTPTS[v]`,
+    '-map', '[v]', '-map', '1:a:0', '-fps_mode', 'vfr',
+    '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '20k',
+    '-c:a', 'libopus', '-shortest', '-f', 'webm', output,
+  ]);
+  await writeFile(output, withoutDefaultDuration(await readFile(output)));
+}
+
+async function makeHighRateWebm(output) {
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=130:duration=5.2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.2',
+    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libvpx', '-deadline', 'realtime',
+    '-cpu-used', '8', '-b:v', '20k', '-c:a', 'libopus', '-shortest', '-f', 'webm', output,
+  ]);
+  await writeFile(output, withoutDefaultDuration(await readFile(output)));
+}
+
+async function ffmpegShim(mode) {
+  const shimPath = path.join(workdir, `ffmpeg-${mode}.mjs`);
+  await writeFile(shimPath, `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+const real = ${JSON.stringify(ffmpegPath)};
+const args = process.argv.slice(2);
+const framesFlag = args.indexOf('-frames:v');
+const inspection = framesFlag >= 0 && args[framesFlag + 1] === '0';
+const audio = args.includes('pcm_s16le');
+if (!inspection && !audio) {
+  const frames = ${mode === 'zero-duration' ? 8 : 0};
+  const microseconds = ${mode === 'zero-duration' ? 0 : 5_200_000};
+  process.stdout.write('frame=' + frames + '\\nout_time_us=' + microseconds + '\\nprogress=end\\n');
+  process.exit(0);
+}
+const child = spawn(real, args, { stdio: 'inherit' });
+child.on('error', () => process.exit(1));
+child.on('exit', code => process.exit(code ?? 1));
+`);
+  await chmod(shimPath, 0o755);
+  return shimPath;
+}
+
+test('a Chrome-style variable-frame-rate WebM without an fps token derives a rate at or below 120', async () => {
+  const fixture = path.join(workdir, 'chrome-vfr.webm');
+  await makeVariableTimestampWebm(fixture);
+  const line = videoProbeLine(fixture);
+  assertChromeStyleProbe(line);
+  assert.match(line, /vp8/i);
+  const result = await prepareEnrollmentMedia(request(fixture));
+  assert.equal(result.source.container, 'webm');
+  assert.equal(result.source.mimeType, 'video/webm');
+  assert.equal(result.source.videoCodec, 'vp8');
+  assert.equal(result.source.audioCodec, 'opus');
+  assert.ok(result.source.videoDurationMs >= ENROLLMENT_MEDIA_LIMITS.minDurationMs);
+  assert.ok(result.source.videoDurationMs <= ENROLLMENT_MEDIA_LIMITS.maxDurationMs);
+  assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('a variable-frame-rate WebM whose decoded rate is over 120 fps still fails', async () => {
+  const fixture = path.join(workdir, 'chrome-vfr-high.webm');
+  await makeHighRateWebm(fixture);
+  assertChromeStyleProbe(videoProbeLine(fixture));
+  await rejectsWithCode(prepareEnrollmentMedia(request(fixture)), 'FRAME_RATE_LIMIT');
+  assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('a variable-frame-rate decode with zero frames or zero duration fails closed', async () => {
+  const fixture = path.join(workdir, 'chrome-vfr-zero.webm');
+  await makeVariableTimestampWebm(fixture);
+  assertChromeStyleProbe(videoProbeLine(fixture));
+  // A header-only WebM does not finish decode with frame=0, so the decode
+  // progress is mocked. Inspection still uses the real Chrome-style file.
+  const zeroFrames = await ffmpegShim('zero-frames');
+  const zeroDuration = await ffmpegShim('zero-duration');
+  await rejectsWithCode(prepareEnrollmentMedia({ ...request(fixture), ffmpegPath: zeroFrames }), 'FRAME_RATE_UNAVAILABLE');
+  await rejectsWithCode(prepareEnrollmentMedia({ ...request(fixture), ffmpegPath: zeroDuration }), 'FRAME_RATE_UNAVAILABLE');
+  assert.deepEqual(await readdir(extractionRoot), []);
+});
+
+test('safari-style fragmented MP4 and live WebM reach audio extraction', async () => {
+  const fragmented = path.join(workdir, 'safari-fragmented.mp4');
+  const liveWebm = path.join(workdir, 'safari-live.webm');
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15:duration=5.5',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.5',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+    '-c:a', 'aac', '-b:a', '64k',
+    '-metadata:s:v:0', 'rotate=90',
+    '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
+    '-frag_duration', '1000000',
+    '-f', 'mp4', fragmented,
+  ]);
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15:duration=5.5',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5.5',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '180k',
+    '-c:a', 'libopus', '-b:a', '32k',
+    '-cluster_time_limit', '1000', '-live', '1',
+    '-f', 'webm', liveWebm,
+  ]);
+  for (const fixture of [fragmented, liveWebm]) {
+    const result = await prepareEnrollmentMedia(request(fixture));
+    assert.ok(result.audioBytes > 44);
+    assert.match(result.source.inspectionVersion, /inspect=tolerant\/decode=(?:explode|tolerant)$/);
+  }
+  const mp4 = await readFile(fragmented);
+  assert.equal(mp4.subarray(4, 8).toString('ascii'), 'ftyp');
+  const webm = await readFile(liveWebm);
+  assert.equal(webm.includes(Buffer.from([0x1c, 0x53, 0xbb, 0x6b])), false);
+});
+
+test('inspection failure logs a redacted diagnostic without ids, emails, or file names', async () => {
+  const stderr = [
+    'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from /tmp/lux-enrollment-extract-source-abc/phone-video.mp4:',
+    'Stream #0:0(und): Video: h264 (Baseline)',
+    'Stream #0:1(und): Audio: aac',
+    'owner@example.com 11111111-1111-4111-8111-111111111111',
+    'C:\\Users\\ariel\\secret-clip.mp4',
+  ].join('\n');
+  const tail = redactMediaDiagnostics(stderr, {
+    sourcePath: '/tmp/lux-enrollment-extract-source-abc/phone-video.mp4',
+    temporaryRoot: '/tmp/lux-enrollment-extract-source-abc',
+  });
+  assert.match(tail, /<src>/);
+  assert.match(tail, /<tmp>/);
+  assert.equal(tail.includes('phone-video.mp4'), false);
+  assert.equal(tail.includes('secret-clip'), false);
+  assert.equal(tail.includes('owner@example.com'), false);
+  assert.equal(tail.includes('11111111-1111-4111-8111-111111111111'), false);
+  assert.equal(tail.includes('/tmp/'), false);
+
+  const broken = path.join(workdir, 'broken-ftyp.mp4');
+  const body = Buffer.alloc(32);
+  body.writeUInt32BE(24, 0);
+  body.write('ftypisom', 4);
+  await writeFile(broken, body);
+  const logs = [];
+  const original = console.log;
+  console.log = line => logs.push(String(line));
+  try {
+    await rejectsWithCode(prepareEnrollmentMedia({
+      ...request(broken),
+      accountIdHash: 'a'.repeat(24),
+    }), 'MEDIA_INSPECTION_FAILED');
+  } finally {
+    console.log = original;
+  }
+  const event = logs.map(line => JSON.parse(line)).find(item => item.event === 'enrollment.media.inspection_failed');
+  assert.ok(event);
+  assert.equal(event.accountIdHash, 'a'.repeat(24));
+  assert.equal(event.containerGuess, 'ftyp:isom');
+  assert.equal(event.byteSize, body.length);
+  const serialized = JSON.stringify(event);
+  assert.equal(serialized.includes(broken), false);
+  assert.equal(serialized.includes('broken-ftyp'), false);
+  assert.doesNotMatch(serialized, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  assert.doesNotMatch(serialized, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  const direct = logEnrollmentInspectionFailure({
+    result: { code: 1, signal: null, stderr },
+    pathname: '/tmp/lux-enrollment-extract-source-abc/phone-video.mp4',
+    byteSize: 32,
+    temporaryRoot: '/tmp/lux-enrollment-extract-source-abc',
+    prefix: body,
+    accountIdHash: 'not-a-masked-id',
+    log: () => {},
+  });
+  assert.equal(direct.accountIdHash, undefined);
+  assert.equal(direct.stderrTail.includes('phone-video.mp4'), false);
+});
+
+test('inspection diagnostics omit camera-roll title, artist, and location', async () => {
+  const tagged = path.join(workdir, 'tagged-roll.mp4');
+  runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=10:duration=1',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac',
+    '-metadata', 'title=Summer Trip',
+    '-metadata', 'artist=Ariel Example',
+    '-metadata', 'location=+37.3317-122.0308/',
+    '-metadata', 'comment=private beach note',
+    '-f', 'mp4', tagged,
+  ]);
+  const probe = spawnSync(ffmpegPath, ['-hide_banner', '-i', tagged, '-f', 'null', '-'], { encoding: 'utf8' });
+  const raw = String(probe.stderr || '');
+  assert.match(raw, /Summer Trip/);
+  assert.match(raw, /Ariel Example/);
+  const tail = redactMediaDiagnostics(raw, { sourcePath: tagged, temporaryRoot: workdir });
+  for (const secret of ['Summer Trip', 'Ariel Example', 'private beach note', '37.3317', '122.0308', 'location']) {
+    assert.equal(tail.includes(secret), false, secret);
+  }
+  assert.equal(tail.includes(tagged), false);
+  assert.ok(tail.split('\n').every(line => line.length <= 160));
+  const logged = logEnrollmentInspectionFailure({
+    result: { code: 1, signal: null, stderr: raw },
+    pathname: tagged,
+    byteSize: 32,
+    temporaryRoot: workdir,
+    prefix: await readFile(tagged),
+    log: () => {},
+  });
+  const serialized = JSON.stringify(logged);
+  assert.equal(serialized.includes('Summer Trip'), false);
+  assert.equal(serialized.includes('Ariel Example'), false);
+  assert.equal(serialized.includes('private beach note'), false);
+  assert.equal(serialized.includes('37.3317'), false);
+  assert.equal(serialized.includes(tagged), false);
 });
 
 test('protocol paths are rejected without invoking FFmpeg', async () => {

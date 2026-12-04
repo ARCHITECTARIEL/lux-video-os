@@ -184,8 +184,14 @@ test('pinned provider DNS lookup honors Node single and all-address callback con
 
 test('Preview build stages a verified platform-correct FFmpeg in the workflow step', () => {
   const source = readFileSync('tools/build-production.mjs', 'utf8');
+  const assertion = readFileSync('tools/assert-step-ffmpeg.mjs', 'utf8');
+  const pins = readFileSync('services/ffmpeg-linux-bins.js', 'utf8');
   assert.match(source, /stageWorkflowFfmpeg\(workflowStepFunction\)/);
   assert.match(source, /npm_config_platform:\s*'linux'/);
-  assert.match(source, /header\.subarray\(0, 4\)\.toString\('hex'\) !== '7f454c46'/);
+  assert.match(source, /FFMPEG_LINUX_ARCHES/);
+  assert.match(source, /verifyFingerprint:\s*true/);
   assert.match(source, /await chmod\(target, 0o755\)/);
+  assert.match(assertion, /7f454c46/);
+  assert.match(pins, /ffmpeg-linux-x64/);
+  assert.match(pins, /ffmpeg-linux-arm64/);
 });
