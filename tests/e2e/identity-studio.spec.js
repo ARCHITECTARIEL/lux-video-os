@@ -1155,6 +1155,18 @@ test('a late permission result after closing is discarded and its tracks stop', 
   await expect(page.locator('#wizard')).toBeHidden();
 });
 
+test('a first video that cannot be read restores Record and does not claim a previous video', async ({ page }) => {
+  await mockApp(page);
+  await openToVideo(page);
+  await page.locator('#video-input').setInputFiles({ name: 'broken.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not-video') });
+  await expect(page.locator('#video-error')).toBeVisible();
+  await expect(page.locator('#video-error')).not.toContainText('previous valid video was kept');
+  await expect(page.locator('#video-error')).not.toContainText('no larger than');
+  await expect(page.locator('#video-placeholder')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Record video' })).toBeVisible();
+  await expect(page.locator('#video-preview')).toBeHidden();
+});
+
 test('invalid replacement and dismissed Retake preserve the valid video', async ({ page }) => {
   await mockApp(page);
   await openToVideo(page);

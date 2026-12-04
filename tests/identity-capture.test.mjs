@@ -8,6 +8,7 @@ import {
   PHOTO_DOWNSCALE_LIMITS,
   PHOTO_TOO_SMALL_MESSAGE,
   UNREADABLE_VIDEO_LENGTH_MESSAGE,
+  VIDEO_METADATA_ERROR_MESSAGE,
   browserPermissionHelp,
   cameraAccessMessage,
   formatDurationSeconds,
@@ -102,12 +103,12 @@ function controllableVideo(width = 640, height = 480) {
   };
 }
 
-function inspectionDouble(video, { wallClockDurationSeconds = null } = {}) {
+function inspectionDouble(video, extra = {}) {
   let timeoutFn = null;
   let timeoutMs = null;
   let revoked = 0;
   return {
-    wallClockDurationSeconds,
+    ...extra,
     createVideo: () => video,
     createObjectURL: () => 'blob:fixture',
     revokeObjectURL: () => { revoked += 1; },
@@ -402,6 +403,47 @@ test('a 15 second recording passes when Safari reports 1s, 0, Infinity, NaN, or 
   assert.equal(unread.currentTime, 0);
   unreadOptions.expire();
   await assert.rejects(unreadPending, error => error.message === UNREADABLE_VIDEO_LENGTH_MESSAGE);
+});
+
+test('a 15 second recording passes when Safari cannot play the MP4', async () => {
+  const captured = { capturedWidth: 1080, capturedHeight: 1920, wallClockDurationSeconds: 15 };
+  const errored = controllableVideo(0, 0);
+  const errorOptions = inspectionDouble(errored, captured);
+  const errorPending = inspectVideoFile(videoFile({ type: 'video/mp4', name: 'clip.mp4' }), errorOptions);
+  errored.onerror();
+  const errorResult = await errorPending;
+  assert.equal(errorResult.duration, 15);
+  assert.equal(errorResult.width, 1080);
+  assert.equal(errorResult.height, 1920);
+  assert.equal(errorResult.durationSource, 'wall-clock');
+  assert.equal(errored.currentTime, 0);
+
+  const silent = controllableVideo(0, 0);
+  const silentOptions = inspectionDouble(silent, captured);
+  const silentPending = inspectVideoFile(videoFile({ type: 'video/mp4' }), silentOptions);
+  silentOptions.expire();
+  const silentResult = await silentPending;
+  assert.equal(silentResult.duration, 15);
+  assert.equal(silentResult.durationSource, 'wall-clock');
+  assert.equal(silentResult.width, 1080);
+
+  const blank = controllableVideo(0, 0);
+  const blankOptions = inspectionDouble(blank, captured);
+  const blankPending = inspectVideoFile(videoFile({ type: 'video/mp4' }), blankOptions);
+  blank.duration = 1;
+  blank.onloadedmetadata();
+  assert.equal(blank.currentTime, 0);
+  blankOptions.expire();
+  const blankResult = await blankPending;
+  assert.equal(blankResult.duration, 15);
+  assert.equal(blankResult.width, 1080);
+  assert.equal(blankResult.height, 1920);
+
+  const unexplained = controllableVideo(0, 0);
+  const unexplainedOptions = inspectionDouble(unexplained, { wallClockDurationSeconds: 15 });
+  const unexplainedPending = inspectVideoFile(videoFile({ type: 'video/mp4' }), unexplainedOptions);
+  unexplained.onerror();
+  await assert.rejects(unexplainedPending, error => error.message === VIDEO_METADATA_ERROR_MESSAGE);
 });
 
 test('inspectVideoFile uses the recording wall clock when the seek never yields a finite duration', async () => {

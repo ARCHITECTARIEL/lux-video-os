@@ -2153,7 +2153,8 @@ function paintRecordingTimer() {
   }
 }
 
-async function handleVideoFile(file, control = $('#video-input'), { wallClockDurationSeconds = null } = {}) {
+async function handleVideoFile(file, control = $('#video-input'), options = {}) {
+  const { wallClockDurationSeconds = null } = options;
   clearFieldError(control, $('#video-error'));
   if (!file) return;
   setVideoChecking(true);
@@ -2161,6 +2162,8 @@ async function handleVideoFile(file, control = $('#video-input'), { wallClockDur
   try {
     const metadata = await validateVideoFile(file, state.videoLimits, {
       wallClockDurationSeconds,
+      capturedWidth: options.capturedWidth,
+      capturedHeight: options.capturedHeight,
       absoluteMaximumSizeInBytes: DEFAULT_VIDEO_LIMITS.maximumSizeInBytes,
     });
     revokeObjectUrl('videoUrl');
@@ -2185,8 +2188,29 @@ async function handleVideoFile(file, control = $('#video-input'), { wallClockDur
   } catch (error) {
     setVideoChecking(false);
     if ('value' in control) control.value = '';
-    showFieldError(control, $('#video-error'), `${plainMediaError(error)} Your previous valid video was kept.`);
+    const kept = Boolean(state.videoFile);
+    if (!kept) restoreIdleVideoControls();
+    const suffix = kept ? ' Your previous valid video was kept.' : '';
+    showFieldError(control, $('#video-error'), `${plainMediaError(error)}${suffix}`);
   }
+}
+
+function liveTrackSize(stream, axis) {
+  const track = stream?.getVideoTracks?.()[0];
+  const settings = track?.getSettings?.() || {};
+  const fromTrack = Number(settings[axis]);
+  if (fromTrack >= 2) return fromTrack;
+  const live = $('#video-live');
+  const fromElement = Number(axis === 'width' ? live?.videoWidth : live?.videoHeight);
+  return fromElement >= 2 ? fromElement : 0;
+}
+
+function liveCaptureWidth(stream) {
+  return liveTrackSize(stream, 'width');
+}
+
+function liveCaptureHeight(stream) {
+  return liveTrackSize(stream, 'height');
 }
 
 function showLivePreview(stream) {
@@ -2263,6 +2287,8 @@ async function startRecording() {
       pausedMs: 0,
       pauseStartedAt: null,
       mimeType: recorder.mimeType || mimeType || 'video/webm',
+      capturedWidth: liveCaptureWidth(stream),
+      capturedHeight: liveCaptureHeight(stream),
     };
     state.recorder = recorderState;
     $('#video-actions').hidden = true;
@@ -2310,7 +2336,11 @@ async function startRecording() {
         pausedMs,
       });
       $('#video-recording-status').textContent = 'Recording stopped. Checking your recording.';
-      await handleVideoFile(file, $('#record-button'), { wallClockDurationSeconds });
+      await handleVideoFile(file, $('#record-button'), {
+        wallClockDurationSeconds,
+        capturedWidth: snapshot?.capturedWidth,
+        capturedHeight: snapshot?.capturedHeight,
+      });
     };
     recorderState.startedAt = Date.now();
     const recordedType = String(recorder.mimeType || mimeType || '').split(';', 1)[0];

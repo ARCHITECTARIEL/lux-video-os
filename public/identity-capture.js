@@ -296,6 +296,8 @@ function defaultCreateVideo() {
 
 export function inspectVideoFile(file, {
   wallClockDurationSeconds = null,
+  capturedWidth = 0,
+  capturedHeight = 0,
   timeoutMs = INSPECT_VIDEO_TIMEOUT_MS,
   createObjectURL = blob => URL.createObjectURL(blob),
   revokeObjectURL = url => URL.revokeObjectURL(url),
@@ -335,21 +337,30 @@ export function inspectVideoFile(file, {
       if (error) reject(error);
       else resolve(value);
     };
-    const succeed = (duration, source) => {
+    const succeed = (duration, source, size) => {
       resolvedDuration = duration;
       resolvedSource = source;
       finish(null, {
         duration,
-        width: video.videoWidth,
-        height: video.videoHeight,
+        width: size?.width || video.videoWidth || 0,
+        height: size?.height || video.videoHeight || 0,
         durationSource: source,
       });
     };
+    const acceptTimer = () => {
+      if (videoLengthError(wallClockDurationSeconds)) return false;
+      const width = Number(capturedWidth) || 0;
+      const height = Number(capturedHeight) || 0;
+      if (width < 2 || height < 2) return false;
+      succeed(wallClockDurationSeconds, 'wall-clock', { width, height });
+      return true;
+    };
     const timer = scheduleTimeout(() => {
-      if (isUsableDuration(resolvedDuration)) {
+      if (isUsableDuration(resolvedDuration) && video.videoWidth && video.videoHeight) {
         succeed(resolvedDuration, resolvedSource || 'metadata');
         return;
       }
+      if (acceptTimer()) return;
       const fallback = resolveVideoDuration({ wallClockDuration: wallClockDurationSeconds });
       if (metadataSeen && fallback.duration != null && video.videoWidth && video.videoHeight) {
         succeed(fallback.duration, fallback.source);
@@ -416,6 +427,7 @@ export function inspectVideoFile(file, {
     };
     video.onerror = () => {
       if (settled) return;
+      if (acceptTimer()) return;
       if (isUsableDuration(resolvedDuration) && video.videoWidth && video.videoHeight) {
         succeed(resolvedDuration, resolvedSource || 'seek');
         return;
@@ -446,7 +458,8 @@ export async function validateVideoFile(file, limits, options = {}) {
   const metadata = await inspectVideoFile(file, options);
   const lengthError = videoLengthError(metadata.duration, limits);
   if (lengthError) throw new Error(lengthError);
-  if (!metadata.width || !metadata.height || metadata.width > limits.maximumDimensionPx || metadata.height > limits.maximumDimensionPx) {
+  if (!metadata.width || !metadata.height) throw new Error(VIDEO_METADATA_ERROR_MESSAGE);
+  if (metadata.width > limits.maximumDimensionPx || metadata.height > limits.maximumDimensionPx) {
     throw new Error(`Use a video no larger than ${limits.maximumDimensionPx} pixels on either side.`);
   }
   return metadata;

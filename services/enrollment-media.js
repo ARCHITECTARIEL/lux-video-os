@@ -1,7 +1,7 @@
 import defaultFfmpegPath from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
 import { logEvent } from '../lib/video-os-security.js';
-import { logEnrollmentFfmpegSpawnFailure, resolveEnrollmentFfmpeg } from './enrollment-ffmpeg.js';
+import { elfMachineBytes, ffmpegCouldNotExecute, logEnrollmentFfmpegSpawnFailure, readElfMachine, resolveEnrollmentFfmpeg } from './enrollment-ffmpeg.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdtemp, open, readFile, rm } from 'node:fs/promises';
@@ -224,6 +224,7 @@ function progressMetadata(stdout) {
 function assertProcess(result, operation) {
   if (result.timedOut) fail('FFMPEG_TIMEOUT', `${operation} timed out.`);
   if (result.diagnosticsExceeded) fail('FFMPEG_DIAGNOSTIC_LIMIT', `${operation} diagnostics exceeded the safe limit.`);
+  assertFfmpegRan(result);
   if (result.code !== 0) fail(operation === 'Video decode' ? 'VIDEO_DECODE_FAILED' : 'AUDIO_EXTRACTION_FAILED', `${operation} did not complete.`);
   const progress = progressMetadata(result.stdout);
   if (!progress.completed || !Number.isFinite(progress.durationMs) || progress.durationMs <= 0) {
@@ -232,9 +233,14 @@ function assertProcess(result, operation) {
   return progress;
 }
 
+function assertFfmpegRan(result) {
+  if (ffmpegCouldNotExecute(result)) fail('FFMPEG_UNAVAILABLE', 'Enrollment media processing is unavailable.');
+}
+
 function assertInspectionProcess(result) {
   if (result.timedOut) fail('FFMPEG_TIMEOUT', 'Media inspection timed out.');
   if (result.diagnosticsExceeded) fail('FFMPEG_DIAGNOSTIC_LIMIT', 'Media inspection diagnostics exceeded the safe limit.');
+  assertFfmpegRan(result);
   if (result.code !== 0) {
     if (/Stream map ['"]?0:v:0['"]? matches no streams/i.test(result.stderr)) {
       fail('VIDEO_STREAM_REQUIRED', 'Enrollment source must contain video.');
@@ -526,6 +532,9 @@ export function logEnrollmentInspectionFailure({
     byteSize: Number.isFinite(byteSize) ? byteSize : undefined,
     stderrTail,
     accountIdHash: maskedAccountId(accountIdHash),
+    processArch: process.arch,
+    elfMachine: result?.elfMachine,
+    binaryMode: result?.binaryMode,
   };
   log('enrollment.media.inspection_failed', fields);
   return fields;
@@ -554,8 +563,12 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   if (initialSha256 !== expected) fail('SOURCE_HASH_MISMATCH', 'Enrollment source does not match its expected SHA-256.');
 
   const header = await prefixBytes(pathname);
+  const machine = await readElfMachine(binary);
+  let binaryMode;
+  try { binaryMode = ((await lstat(binary)).mode & 0o777).toString(8).padStart(4, '0'); } catch { binaryMode = undefined; }
+  const runtime = { elfMachine: elfMachineBytes(machine), binaryMode };
   const reportFailure = result => logEnrollmentInspectionFailure({
-    result, pathname, byteSize: before.size, temporaryRoot: tempRoot, prefix: header, accountIdHash,
+    result: { ...result, ...runtime }, pathname, byteSize: before.size, temporaryRoot: tempRoot, prefix: header, accountIdHash,
   });
   const inspection = await runFfmpeg(binary, [
     ...commonInputArgs(pathname, { explode: false }), '-map', '0:v:0', '-frames:v', '0', '-an', '-f', 'null', '-',

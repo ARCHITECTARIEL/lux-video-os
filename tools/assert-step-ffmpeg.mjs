@@ -1,41 +1,69 @@
+import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { FFMPEG_LINUX_ARCHES, FFMPEG_LINUX_BINS } from '../services/ffmpeg-linux-bins.js';
 
 const ELF_MAGIC = '7f454c46';
-const MACHINE = Object.freeze({ x64: 0x3e, arm64: 0xb7 });
 
-export async function assertStepFunctionFfmpeg(stepFunctionDirectory, { architecture = 'x64', platform = process.platform, warn = console.warn } = {}) {
-  const expectedMachine = MACHINE[architecture];
-  if (!expectedMachine) throw new Error(`Step function architecture is not a supported Linux target: ${architecture}`);
-  const binary = join(stepFunctionDirectory, 'ffmpeg');
+export function elfMachineFrom(header) {
+  if (!header || header.length < 20 || header.subarray(0, 4).toString('hex') !== ELF_MAGIC) return undefined;
+  return header.readUInt16LE(18);
+}
+
+export function elfMachineBytes(machine) {
+  if (!Number.isInteger(machine)) return undefined;
+  const bytes = Buffer.alloc(2);
+  bytes.writeUInt16LE(machine);
+  return bytes.toString('hex');
+}
+
+async function assertOneBinary(stepFunctionDirectory, arch, { platform, warn, verifyFingerprint }) {
+  const pin = FFMPEG_LINUX_BINS[arch];
+  const binary = join(stepFunctionDirectory, pin.file);
   let info;
   try { info = await lstat(binary); } catch {
-    throw new Error(`Step function is missing ffmpeg (${binary}).`);
+    throw new Error(`Step function is missing ${pin.file}.`);
   }
-  if (info.isSymbolicLink() || !info.isFile()) throw new Error('Step function ffmpeg must be a regular file, not a link.');
+  if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Step function ${pin.file} must be a regular file, not a link.`);
   if ((info.mode & 0o111) === 0) {
-    // NTFS has no POSIX exec bit. Windows prebuilds pack mode 0644, and this
-    // assertion is not on Release's pinned path. The runtime copies the ELF to tmp.
-    if (platform === 'win32') warn('Step function ffmpeg has no POSIX exec bit. Windows NTFS does not store one; runtime copies it under tmp and chmods the copy. This check is not on Release\'s pinned path.');
-    else throw new Error('Step function ffmpeg is not executable.');
+    if (platform === 'win32') warn(`Step function ${pin.file} has no POSIX exec bit. Windows NTFS does not store one; runtime copies it under tmp and chmods the copy. This check is not on Release's pinned path.`);
+    else throw new Error(`Step function ${pin.file} is not executable.`);
   }
   const header = await readFile(binary);
-  const machine = header.length >= 20 ? header.readUInt16LE(18) : 0;
-  if (header.length < 20 || header.subarray(0, 4).toString('hex') !== ELF_MAGIC || machine !== expectedMachine) {
-    throw new Error(`Step function ffmpeg is not a Linux ${architecture} ELF binary.`);
+  const machine = elfMachineFrom(header);
+  if (machine !== pin.machine) throw new Error(`Step function ${pin.file} is not a Linux ${arch} ELF binary.`);
+  const sha256 = createHash('sha256').update(header).digest('hex');
+  if (verifyFingerprint && (header.length !== pin.bytes || sha256 !== pin.sha256)) {
+    throw new Error(`Step function ${pin.file} does not match the pinned ${arch} ffmpeg.`);
   }
-  return binary;
+  return {
+    arch,
+    path: binary,
+    bytes: header.length,
+    sha256,
+    machine,
+    machineBytes: elfMachineBytes(machine),
+    mode: (info.mode & 0o777).toString(8).padStart(4, '0'),
+  };
+}
+
+export async function assertStepFunctionFfmpeg(stepFunctionDirectory, { platform = process.platform, warn = console.warn, verifyFingerprint = false } = {}) {
+  const found = {};
+  for (const arch of FFMPEG_LINUX_ARCHES) {
+    found[arch] = await assertOneBinary(stepFunctionDirectory, arch, { platform, warn, verifyFingerprint });
+  }
+  return found;
 }
 
 const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invoked) {
   const directory = process.argv[2];
-  const architecture = process.argv.includes('--arm64') ? 'arm64' : 'x64';
   if (!directory) {
-    console.error('Usage: node tools/assert-step-ffmpeg.mjs <step-function-dir> [--arm64]');
+    console.error('Usage: node tools/assert-step-ffmpeg.mjs <step-function-dir>');
     process.exitCode = 1;
   } else {
-    await assertStepFunctionFfmpeg(directory, { architecture });
+    const found = await assertStepFunctionFfmpeg(directory, { verifyFingerprint: true });
+    console.log(JSON.stringify(found));
   }
 }
