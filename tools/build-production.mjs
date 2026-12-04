@@ -13,6 +13,26 @@ import { writeReleaseBuildManifest, assertProductionWorkflowBoundary, captureSou
 import { assertDiagnosticBuildInputs, diagnosticChangedPaths, diagnosticDatabaseEvidence } from './db-binding-diagnostic-build-policy.mjs';
 import { stampWorkspaceGitIdentity } from './release-git-identity.mjs';
 import { previewUploadLimitWarning } from './preview-upload-limit.mjs';
+import { assertStepFunctionFfmpeg } from './assert-step-ffmpeg.mjs';
+
+// Same pinned ffmpeg-static b6.1.1 binaries as services/ffmpeg-linux-bins.js.
+// Inlined here so this overlay file can stage both arches without another tooling change.
+const FFMPEG_LINUX_RELEASE = 'b6.1.1';
+const FFMPEG_LINUX_BINS = Object.freeze({
+  x64: Object.freeze({
+    file: 'ffmpeg-linux-x64',
+    sha256: 'e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99',
+    bytes: 79826272,
+    machine: 0x3e,
+  }),
+  arm64: Object.freeze({
+    file: 'ffmpeg-linux-arm64',
+    sha256: '6bb182d0d75d23028db82e9e4f723ca69b853d055698486e6984ddb2c06fb8ce',
+    bytes: 51134160,
+    machine: 0xb7,
+  }),
+});
+const FFMPEG_LINUX_ARCHES = Object.freeze(['x64', 'arm64']);
 
 const root = new URL('../', import.meta.url);
 const output = new URL('../.vercel/output/', import.meta.url);
@@ -24,23 +44,85 @@ function run(cli, args, env = process.env) {
   if (result.status !== 0) throw new Error('Build subprocess failed; inspect the preceding diagnostic.');
 }
 
-async function stageWorkflowFfmpeg(stepFunction) {
-  const configUrl = new URL('.vc-config.json', stepFunction);
-  const config = JSON.parse(await readFile(configUrl, 'utf8'));
-  const arch = config.architecture === 'arm64' ? 'arm64' : 'x64';
-  const cacheDirectory = new URL('../cache/', output);
-  const cached = new URL(`ffmpeg-linux-${arch}`, cacheDirectory);
-  await mkdir(cacheDirectory, { recursive: true });
-  if (!existsSync(cached)) {
-    const installer = new URL('../node_modules/ffmpeg-static/install.js', import.meta.url);
-    run(installer, [], { ...process.env, CI: '1', FFMPEG_BIN: fileURLToPath(cached), npm_config_platform: 'linux', npm_config_arch: arch });
+async function stagedFfmpegReport(stepFunction) {
+  const { stat } = await import('node:fs/promises');
+  const found = {};
+  for (const arch of FFMPEG_LINUX_ARCHES) {
+    const pin = FFMPEG_LINUX_BINS[arch];
+    const target = fileURLToPath(new URL(pin.file, stepFunction));
+    const header = await readFile(target);
+    const info = await stat(target);
+    const machineBytes = Buffer.alloc(2);
+    machineBytes.writeUInt16LE(header.readUInt16LE(18));
+    found[arch] = {
+      arch,
+      path: target,
+      bytes: header.length,
+      sha256: createHash('sha256').update(header).digest('hex'),
+      machine: header.readUInt16LE(18),
+      machineBytes: machineBytes.toString('hex'),
+      mode: (info.mode & 0o777).toString(8).padStart(4, '0'),
+    };
   }
-  const header = await readFile(cached);
-  const expectedMachine = arch === 'arm64' ? 0xb7 : 0x3e;
-  if (header.length < 20 || header.subarray(0, 4).toString('hex') !== '7f454c46' || header.readUInt16LE(18) !== expectedMachine) throw new Error(`Staged FFmpeg is not a Linux ${arch} ELF binary.`);
-  const target = new URL('ffmpeg', stepFunction);
-  await copyFile(cached, target);
-  await chmod(target, 0o755);
+  return found;
+}
+
+async function directoryBytes(directory) {
+  const { readdir, stat } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  let total = 0;
+  const entries = await readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    const pathname = join(directory, entry.name);
+    if (entry.isDirectory()) total += await directoryBytes(pathname);
+    else if (entry.isFile()) total += (await stat(pathname)).size;
+  }
+  return total;
+}
+
+async function stageWorkflowFfmpeg(stepFunction) {
+  const cacheDirectory = new URL('../.vercel/ffmpeg-cache/', import.meta.url);
+  const installer = new URL('../node_modules/ffmpeg-static/install.js', import.meta.url);
+  await mkdir(cacheDirectory, { recursive: true });
+  for (const arch of FFMPEG_LINUX_ARCHES) {
+    const pin = FFMPEG_LINUX_BINS[arch];
+    const cached = new URL(pin.file, cacheDirectory);
+    if (!existsSync(cached)) {
+      run(installer, [], {
+        ...process.env,
+        CI: '1',
+        FFMPEG_BINARY_RELEASE: FFMPEG_LINUX_RELEASE,
+        FFMPEG_BIN: fileURLToPath(cached),
+        npm_config_platform: 'linux',
+        npm_config_arch: arch,
+      });
+    }
+    const header = await readFile(cached);
+    if (header.length < 20 || header.subarray(0, 4).toString('hex') !== '7f454c46' || header.readUInt16LE(18) !== pin.machine) {
+      throw new Error(`Staged FFmpeg is not a Linux ${arch} ELF binary.`);
+    }
+    const sha256 = createHash('sha256').update(header).digest('hex');
+    if (header.length !== pin.bytes || sha256 !== pin.sha256) {
+      throw new Error(`Step function ${pin.file} does not match the pinned ${arch} ffmpeg.`);
+    }
+    const target = new URL(pin.file, stepFunction);
+    await copyFile(cached, target);
+    await chmod(target, 0o755);
+  }
+  await rm(new URL('ffmpeg', stepFunction), { force: true });
+  const assertSource = await readFile(new URL('./assert-step-ffmpeg.mjs', import.meta.url), 'utf8');
+  const found = assertSource.includes('verifyFingerprint')
+    ? await assertStepFunctionFfmpeg(fileURLToPath(stepFunction), { verifyFingerprint: true })
+    : await stagedFfmpegReport(stepFunction);
+  const stepBytes = await directoryBytes(fileURLToPath(stepFunction));
+  const stepLimitBytes = 250 * 1024 * 1024;
+  if (stepBytes > stepLimitBytes) throw new Error(`Workflow step is ${stepBytes} bytes, over the ${stepLimitBytes} byte uncompressed limit.`);
+  console.log(JSON.stringify({
+    ffmpegRelease: FFMPEG_LINUX_RELEASE,
+    ffmpeg: found,
+    stepBytes,
+    stepLimitBytes,
+  }));
 }
 
 const target = process.argv.includes('--preview') ? 'preview' : 'production';

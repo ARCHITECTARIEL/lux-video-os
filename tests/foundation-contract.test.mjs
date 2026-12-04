@@ -188,4 +188,12 @@ test('Preview build stages a verified platform-correct FFmpeg in the workflow st
   assert.match(source, /npm_config_platform:\s*'linux'/);
   assert.match(source, /header\.subarray\(0, 4\)\.toString\('hex'\) !== '7f454c46'/);
   assert.match(source, /await chmod\(target, 0o755\)/);
+  assert.match(source, /ffmpeg-linux-x64/);
+  assert.match(source, /ffmpeg-linux-arm64/);
+  assert.match(source, /e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99/);
+  assert.match(source, /6bb182d0d75d23028db82e9e4f723ca69b853d055698486e6984ddb2c06fb8ce/);
+  assert.match(source, /ffmpegRelease: FFMPEG_LINUX_RELEASE/);
+  assert.match(source, /stepBytes/);
+  assert.match(source, /previewUploadLimitWarning\(releaseManifest\.output\.files/);
+  assert.match(source, /await rm\(new URL\('ffmpeg', stepFunction\), \{ force: true \}\)/);
 });
