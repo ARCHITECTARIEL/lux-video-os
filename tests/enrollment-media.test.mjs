@@ -15,8 +15,10 @@ import {
   ENROLLMENT_MEDIA_LIMITS,
   EnrollmentMediaError,
   logEnrollmentInspectionFailure,
+  logStreamDurationMismatch,
   prepareEnrollmentMedia,
   redactMediaDiagnostics,
+  streamDurationToleranceMs,
 } from '../services/enrollment-media.js';
 
 let workdir;
@@ -606,6 +608,172 @@ test('inspection diagnostics omit camera-roll title, artist, and location', asyn
   assert.equal(serialized.includes('private beach note'), false);
   assert.equal(serialized.includes('37.3317'), false);
   assert.equal(serialized.includes(tagged), false);
+});
+
+function wavDurationMs(buffer) {
+  let offset = 12;
+  while (offset + 8 <= buffer.length) {
+    const id = buffer.subarray(offset, offset + 4).toString('ascii');
+    const size = buffer.readUInt32LE(offset + 4);
+    if (id === 'data') return (size / 32_000) * 1_000;
+    offset += 8 + size + (size % 2);
+  }
+  assert.fail('extracted audio has no WAV data chunk');
+}
+
+function offsetMp4(output, videoSeconds, audioSeconds) {
+  runFfmpeg([
+    '-f', 'lavfi', '-i', `testsrc2=size=64x64:rate=2:duration=${videoSeconds}`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${audioSeconds}`,
+    '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'ultrafast',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-f', 'mp4', output,
+  ], 120_000);
+}
+
+test('phone clock skew within 2 seconds keeps the shorter duration and the full WAV', async () => {
+  const cases = [
+    ['audio-shorter-1.2.mp4', 15, 13.8, 'audio'],
+    ['video-shorter-1.2.mp4', 13.8, 15, 'video'],
+    ['audio-shorter-1.9.mp4', 15, 13.1, 'audio'],
+    ['video-shorter-1.9.mp4', 13.1, 15, 'video'],
+  ];
+  for (const [name, videoSeconds, audioSeconds, shorterTrack] of cases) {
+    const pathname = path.join(workdir, name);
+    offsetMp4(pathname, videoSeconds, audioSeconds);
+    const result = await prepareEnrollmentMedia(request(pathname));
+    const video = result.source.videoDurationMs;
+    const audio = result.source.audioDurationMs;
+    const gap = Math.abs(video - audio);
+    assert.ok(gap > 900 && gap <= 2_000, `${name} gap ${gap} video ${video} audio ${audio}`);
+    const shorter = Math.min(video, audio);
+    assert.equal(result.durationMs, shorter, name);
+    assert.equal(result.source.durationMs, shorter, name);
+    assert.equal(shorterTrack === 'audio' ? audio : video, shorter, name);
+    const wavMs = wavDurationMs(result.audioBuffer);
+    assert.ok(Math.abs(wavMs - audio) < 2, `${name} wav ${wavMs} audio ${audio}`);
+    if (shorterTrack === 'video') assert.ok(wavMs > shorter + 900, `${name} wav was trimmed to the video`);
+    else assert.ok(Math.abs(wavMs - shorter) < 2, `${name} wav was not the full audio track`);
+    assert.equal(result.audioBytes, result.audioBuffer.length);
+  }
+});
+
+test('stream duration tolerance is 2 seconds at 15 seconds and capped at 5 seconds at 60 seconds', () => {
+  assert.equal(ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceFloorMs, 2_000);
+  assert.equal(ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceCapMs, 5_000);
+  assert.equal(ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceRatio, 0.12);
+  assert.equal(ENROLLMENT_MEDIA_LIMITS.extractionDurationConsistencyMs, 500);
+  assert.equal(streamDurationToleranceMs(15_000, 15_000), 2_000);
+  assert.equal(streamDurationToleranceMs(13_100, 15_000), 2_000);
+  assert.equal(streamDurationToleranceMs(20_000, 22_400), 2_400);
+  assert.equal(streamDurationToleranceMs(60_000, 60_000), 5_000);
+  assert.equal(streamDurationToleranceMs(50_000, 55_200), 5_000);
+});
+
+test('a 15 second clip just inside and just outside 2 seconds follows the floor', async () => {
+  const inside = path.join(workdir, 'skew-just-under-2s.mp4');
+  const outside = path.join(workdir, 'skew-just-over-2s.mp4');
+  offsetMp4(inside, 15, 13.05);
+  offsetMp4(outside, 15, 12.75);
+  const accepted = await prepareEnrollmentMedia(request(inside));
+  const insideGap = Math.abs(accepted.source.videoDurationMs - accepted.source.audioDurationMs);
+  assert.ok(insideGap > 1_600 && insideGap <= 2_000, `inside gap ${insideGap}`);
+  assert.equal(accepted.durationMs, Math.min(accepted.source.videoDurationMs, accepted.source.audioDurationMs));
+
+  const logs = [];
+  await rejectsWithCode(prepareEnrollmentMedia({ ...request(outside), log: (event, fields) => logs.push({ event, fields }) }), 'STREAM_DURATION_MISMATCH');
+  const mismatch = logs.find(item => item.event === 'enrollment.media.stream_duration_mismatch');
+  assert.ok(mismatch);
+  const outsideGap = Math.abs(mismatch.fields.videoMs - mismatch.fields.audioMs);
+  assert.ok(outsideGap > 2_000 && outsideGap < 2_600, `outside gap ${outsideGap}`);
+  assert.equal(mismatch.fields.toleranceMs, 2_000);
+});
+
+test('the 5 second cap rejects a 60 second clip whose tracks differ by just over 5 seconds', async () => {
+  const inside = path.join(workdir, 'skew-just-under-5s.mp4');
+  const outside = path.join(workdir, 'skew-just-over-5s.mp4');
+  offsetMp4(inside, 50, 54.7);
+  offsetMp4(outside, 50, 55.2);
+  const accepted = await prepareEnrollmentMedia(request(inside));
+  const insideGap = Math.abs(accepted.source.videoDurationMs - accepted.source.audioDurationMs);
+  assert.ok(insideGap > 4_400 && insideGap <= 5_000, `inside cap gap ${insideGap}`);
+  assert.equal(streamDurationToleranceMs(accepted.source.videoDurationMs, accepted.source.audioDurationMs) <= 5_000, true);
+  assert.ok(accepted.source.videoDurationMs <= 60_000 && accepted.source.audioDurationMs <= 60_000);
+
+  const logs = [];
+  await rejectsWithCode(prepareEnrollmentMedia({ ...request(outside), log: (event, fields) => logs.push({ event, fields }) }), 'STREAM_DURATION_MISMATCH');
+  const mismatch = logs.find(item => item.event === 'enrollment.media.stream_duration_mismatch');
+  assert.equal(mismatch.fields.toleranceMs, 5_000);
+  const outsideGap = Math.abs(mismatch.fields.videoMs - mismatch.fields.audioMs);
+  assert.ok(outsideGap > 5_000 && outsideGap < 5_600, `outside cap gap ${outsideGap}`);
+});
+
+test('a 6 second offset on a 15 second clip is still a stream duration mismatch', async () => {
+  const pathname = path.join(workdir, 'skew-6s.mp4');
+  offsetMp4(pathname, 15, 9);
+  await rejectsWithCode(prepareEnrollmentMedia(request(pathname)), 'STREAM_DURATION_MISMATCH');
+});
+
+test('a track under 5 seconds or over 60 seconds keeps its own duration code', async () => {
+  const shortAudio = path.join(workdir, 'video-12-audio-4.2.mp4');
+  const longAudio = path.join(workdir, 'video-12-audio-61.mp4');
+  offsetMp4(shortAudio, 12, 4.2);
+  offsetMp4(longAudio, 12, 61);
+  await rejectsWithCode(prepareEnrollmentMedia(request(shortAudio)), 'DURATION_MINIMUM');
+  await rejectsWithCode(prepareEnrollmentMedia(request(longAudio)), 'DURATION_LIMIT');
+});
+
+test('stream duration mismatch logs the measured numbers and no path, id, or email', async () => {
+  const pathname = path.join(workdir, 'clock-skew-phone.mp4');
+  offsetMp4(pathname, 15, 9);
+  const logs = [];
+  const original = console.log;
+  console.log = line => logs.push(String(line));
+  try {
+    await rejectsWithCode(prepareEnrollmentMedia({
+      ...request(pathname),
+      accountIdHash: 'abc123abc123abc123abc123',
+    }), 'STREAM_DURATION_MISMATCH');
+  } finally {
+    console.log = original;
+  }
+  const event = logs.map(line => JSON.parse(line)).find(item => item.event === 'enrollment.media.stream_duration_mismatch');
+  assert.ok(event);
+  assert.equal(event.toleranceMs, 2_000);
+  assert.equal(event.container, 'mp4');
+  assert.equal(event.videoCodec, 'h264');
+  assert.equal(event.audioCodec, 'aac');
+  assert.equal(event.processArch, process.arch);
+  assert.ok(event.videoMs > 14_000 && event.videoMs < 16_000);
+  assert.ok(event.audioMs > 8_000 && event.audioMs < 10_000);
+  assert.ok(Math.abs(event.extractionMs - event.audioMs) <= 500);
+  const serialized = JSON.stringify(event);
+  assert.equal(serialized.includes(pathname), false);
+  assert.equal(serialized.includes('clock-skew-phone'), false);
+  assert.equal(serialized.includes(workdir), false);
+  assert.equal(serialized.includes('abc123abc123abc123abc123'), false);
+  assert.equal(event.accountIdHash, undefined);
+  assert.doesNotMatch(serialized, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  assert.doesNotMatch(serialized, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+
+  const redacted = [];
+  logStreamDurationMismatch({
+    videoMs: 15_000,
+    audioMs: 9_000,
+    extractionMs: 9_010,
+    toleranceMs: 2_000,
+    container: `${pathname} owner@example.com`,
+    videoCodec: 'h264',
+    audioCodec: '11111111-1111-4111-8111-111111111111',
+    log: (eventName, fields) => redacted.push({ eventName, fields }),
+  });
+  const dirty = JSON.stringify(redacted[0]);
+  assert.equal(redacted[0].eventName, 'enrollment.media.stream_duration_mismatch');
+  assert.equal(redacted[0].fields.container, undefined);
+  assert.equal(redacted[0].fields.audioCodec, undefined);
+  assert.equal(redacted[0].fields.videoCodec, 'h264');
+  assert.equal(dirty.includes(pathname), false);
+  assert.equal(dirty.includes('owner@example.com'), false);
+  assert.equal(dirty.includes('11111111-1111-4111-8111-111111111111'), false);
 });
 
 test('protocol paths are rejected without invoking FFmpeg', async () => {

@@ -29,6 +29,13 @@ export const ENROLLMENT_MEDIA_LIMITS = Object.freeze({
   audioChannels: 1,
   audioBitsPerSample: 16,
   minimumAudioRmsDbfs: -50,
+  // Phone recorders use separate audio and video clocks. The allowed gap is
+  // 12% of the shorter track, at least 2s and at most 5s. A single extraction
+  // pass must still agree with the WAV it wrote within half a second.
+  streamDurationToleranceFloorMs: 2_000,
+  streamDurationToleranceCapMs: 5_000,
+  streamDurationToleranceRatio: 0.12,
+  extractionDurationConsistencyMs: 500,
   overallTimeoutMs: 90_000,
   maximumOverallTimeoutMs: 120_000,
   diagnosticBytes: 128 * 1024,
@@ -511,6 +518,49 @@ function containerGuessFromMagic(buffer) {
   return 'unknown';
 }
 
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+export function streamDurationToleranceMs(videoDurationMs, audioDurationMs) {
+  const basis = Math.min(videoDurationMs, audioDurationMs);
+  return clamp(
+    Math.max(ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceFloorMs, ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceRatio * basis),
+    ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceFloorMs,
+    ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceCapMs,
+  );
+}
+
+function safeMediaToken(value) {
+  const cleaned = redactMediaDiagnostics(value, {});
+  return /^[a-z0-9][a-z0-9._+-]{0,31}$/i.test(cleaned) ? cleaned : undefined;
+}
+
+export function logStreamDurationMismatch({
+  videoMs,
+  audioMs,
+  extractionMs,
+  toleranceMs,
+  container,
+  videoCodec,
+  audioCodec,
+  processArch = process.arch,
+  log = logEvent,
+} = {}) {
+  const fields = {
+    videoMs: Math.round(videoMs),
+    audioMs: Math.round(audioMs),
+    extractionMs: Math.round(extractionMs),
+    toleranceMs: Math.round(toleranceMs),
+    container: safeMediaToken(container),
+    videoCodec: safeMediaToken(videoCodec),
+    audioCodec: safeMediaToken(audioCodec),
+    processArch: safeMediaToken(processArch),
+  };
+  log('enrollment.media.stream_duration_mismatch', fields);
+  return fields;
+}
+
 export function logEnrollmentInspectionFailure({
   result,
   pathname,
@@ -544,7 +594,7 @@ export function logEnrollmentInspectionFailure({
  * Pure local media derivation. ffmpegPath/tempRoot/timeoutMs are trusted server
  * injection points for tests and runtime packaging, never request fields.
  */
-export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, ffmpegResolver = resolveEnrollmentFfmpeg, accountIdHash, tempRoot = tmpdir(), timeoutMs } = {}) {
+export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent, ffmpegPath, ffmpegModuleUrl, ffmpegResolver = resolveEnrollmentFfmpeg, accountIdHash, tempRoot = tmpdir(), timeoutMs, log = logEvent } = {}) {
   let binary = ffmpegPath;
   if (!binary) {
     try { binary = await ffmpegResolver({ moduleUrl: ffmpegModuleUrl, staticPath: defaultFfmpegPath }); }
@@ -638,14 +688,26 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   const energy = audioEnergy(audioBuffer, wav);
   const videoDurationMs = videoProgress.durationMs;
   const audioDurationMs = wav.durationMs;
-  const durationMs = Math.max(videoDurationMs, audioDurationMs);
-  const durationToleranceMs = Math.max(750, durationMs * 0.05);
-  if (Math.abs(videoDurationMs - audioDurationMs) > durationToleranceMs
-    || Math.abs(audioProgress.durationMs - audioDurationMs) > durationToleranceMs) {
-    fail('STREAM_DURATION_MISMATCH', 'Enrollment source audio and video durations do not match.');
-  }
+  const extractionDurationMs = audioProgress.durationMs;
+  const durationMs = Math.min(videoDurationMs, audioDurationMs);
+  const toleranceMs = streamDurationToleranceMs(videoDurationMs, audioDurationMs);
   if (videoDurationMs < ENROLLMENT_MEDIA_LIMITS.minDurationMs || audioDurationMs < ENROLLMENT_MEDIA_LIMITS.minDurationMs) {
     fail('DURATION_MINIMUM', 'Enrollment source must be at least 5 seconds.');
+  }
+  const streamsDisagree = Math.abs(videoDurationMs - audioDurationMs) > toleranceMs;
+  const extractionDisagrees = Math.abs(extractionDurationMs - audioDurationMs) > ENROLLMENT_MEDIA_LIMITS.extractionDurationConsistencyMs;
+  if (streamsDisagree || extractionDisagrees) {
+    logStreamDurationMismatch({
+      videoMs: videoDurationMs,
+      audioMs: audioDurationMs,
+      extractionMs: extractionDurationMs,
+      toleranceMs,
+      container: container.container,
+      videoCodec: streams.videoCodec,
+      audioCodec: streams.audioCodec,
+      log,
+    });
+    fail('STREAM_DURATION_MISMATCH', 'Enrollment source audio and video durations do not match.');
   }
   if (videoDurationMs > ENROLLMENT_MEDIA_LIMITS.maxDurationMs || audioDurationMs > ENROLLMENT_MEDIA_LIMITS.maxDurationMs) {
     fail('DURATION_LIMIT', 'Enrollment source exceeds 60 seconds.');
@@ -663,7 +725,7 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
     audioSha256,
     audioBytes: audioBuffer.length,
     audioMimeType: 'audio/wav',
-    durationMs: Math.round(audioDurationMs),
+    durationMs: Math.round(durationMs),
     audioAnalysis: {
       rmsDbfs: Number(energy.rmsDbfs.toFixed(2)),
       minimumRmsDbfs: ENROLLMENT_MEDIA_LIMITS.minimumAudioRmsDbfs,
