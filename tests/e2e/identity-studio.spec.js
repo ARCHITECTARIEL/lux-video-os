@@ -788,6 +788,8 @@ test('the live picture, face guide, and script band share one stage box', async 
       return {
         stage, live,
         faceCenter: { x: face.left + (face.width / 2), y: face.top + (face.height / 2) },
+        faceRatio: face.width / face.height,
+        faceBox: { top: face.top, right: face.right, bottom: face.bottom, left: face.left },
         fit: getComputedStyle(document.querySelector('#video-live')).objectFit,
         previewFit: preview.objectFit,
       };
@@ -800,6 +802,12 @@ test('the live picture, face guide, and script band share one stage box', async 
     expect(layout.faceCenter.x).toBeLessThan(layout.live.right);
     expect(layout.faceCenter.y).toBeGreaterThan(layout.live.top);
     expect(layout.faceCenter.y).toBeLessThan(layout.live.bottom);
+    expect(layout.faceRatio).toBeGreaterThanOrEqual(0.65);
+    expect(layout.faceRatio).toBeLessThanOrEqual(0.8);
+    expect(layout.faceBox.left).toBeGreaterThanOrEqual(layout.stage.left - 1);
+    expect(layout.faceBox.right).toBeLessThanOrEqual(layout.stage.right + 1);
+    expect(layout.faceBox.top).toBeGreaterThanOrEqual(layout.stage.top - 1);
+    expect(layout.faceBox.bottom).toBeLessThanOrEqual(layout.stage.bottom + 1);
     expect(layout.fit).toBe('cover');
     expect(layout.previewFit).toBe('contain');
     await page.clock.fastForward(3_200);
@@ -845,6 +853,94 @@ test('the live picture, face guide, and script band share one stage box', async 
     expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
     await page.screenshot({ path: scene.shot });
   }
+});
+
+test('the head guide stays a vertical oval for landscape and portrait camera frames', async ({ page }) => {
+  await page.clock.install();
+  const scenes = [
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 390, height: 844 }, camera: { width: 640, height: 480 } },
+    { viewport: { width: 390, height: 844 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 375, height: 667 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 375, height: 667 }, camera: { width: 640, height: 480 } },
+    { viewport: { width: 375, height: 667 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1080, height: 1920 } },
+  ];
+  const measured = [];
+  for (const scene of scenes) {
+    await page.setViewportSize(scene.viewport);
+    await page.addInitScript(({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#f2c14e';
+      context.fillRect(0, 0, width, height);
+      const stream = canvas.captureStream(5);
+      class FakeRecorder {
+        constructor(_stream, options = {}) {
+          this.mimeType = options.mimeType || 'video/webm';
+          this.state = 'inactive';
+        }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+        static isTypeSupported() { return true; }
+      }
+      window.MediaRecorder = FakeRecorder;
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: async () => stream },
+      });
+    }, scene.camera);
+    await mockApp(page);
+    await openToVideo(page);
+    await page.getByRole('button', { name: 'Record video' }).click();
+    await expect.poll(() => page.locator('#video-live').evaluate(video => video.videoWidth)).toBe(scene.camera.width);
+    await page.clock.fastForward(3_200);
+    await expect(page.locator('#face-guide')).toBeVisible();
+    await expect(page.locator('#stop-recording')).toBeVisible();
+    const layout = await page.evaluate(() => {
+      const stage = document.querySelector('#video-stage').getBoundingClientRect();
+      const face = document.querySelector('#face-guide').getBoundingClientRect();
+      const band = document.querySelector('#teleprompter').getBoundingClientRect();
+      const stop = document.querySelector('#stop-recording').getBoundingClientRect();
+      return {
+        stage: { top: stage.top, right: stage.right, bottom: stage.bottom, left: stage.left, width: stage.width, height: stage.height },
+        face: { top: face.top, right: face.right, bottom: face.bottom, left: face.left, width: face.width, height: face.height },
+        band: { top: band.top, right: band.right, bottom: band.bottom, left: band.left, width: band.width, height: band.height },
+        stop: { top: stop.top, right: stop.right, bottom: stop.bottom, left: stop.left, width: stop.width, height: stop.height },
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
+    });
+    const ratio = layout.face.width / layout.face.height;
+    measured.push({
+      viewport: `${scene.viewport.width}x${scene.viewport.height}`,
+      camera: `${scene.camera.width}x${scene.camera.height}`,
+      ratio: Number(ratio.toFixed(3)),
+      face: { width: Math.round(layout.face.width), height: Math.round(layout.face.height) },
+      stage: { width: Math.round(layout.stage.width), height: Math.round(layout.stage.height) },
+    });
+    expect(ratio, JSON.stringify(measured.at(-1))).toBeGreaterThanOrEqual(0.65);
+    expect(ratio, JSON.stringify(measured.at(-1))).toBeLessThanOrEqual(0.8);
+    expect(layout.face.left).toBeGreaterThanOrEqual(layout.stage.left - 1);
+    expect(layout.face.right).toBeLessThanOrEqual(layout.stage.right + 1);
+    expect(layout.face.top).toBeGreaterThanOrEqual(layout.stage.top - 1);
+    expect(layout.face.bottom).toBeLessThanOrEqual(layout.stage.bottom + 1);
+    expect(layout.face.width).toBeLessThanOrEqual(layout.stage.width * 0.9 + 2);
+    expect(boxesOverlap(layout.band, layout.face)).toBe(false);
+    expect(layout.band.bottom).toBeLessThanOrEqual(layout.face.top + 0.5);
+    expect(layout.stop.height).toBeGreaterThan(8);
+    expect(layout.stop.width).toBeGreaterThan(8);
+    expect(layout.stop.top).toBeGreaterThanOrEqual(0);
+    expect(layout.stop.left).toBeGreaterThanOrEqual(0);
+    expect(layout.stop.right).toBeLessThanOrEqual(layout.innerWidth + 1);
+    expect(layout.stop.bottom).toBeLessThanOrEqual(layout.innerHeight + 1);
+  }
+  console.log(`face-guide ratios ${JSON.stringify(measured)}`);
 });
 
 test('Given a live camera during the countdown, When Back or Close is used, Then no tracks stay live', async ({ page }) => {

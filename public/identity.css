@@ -550,6 +550,8 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   aspect-ratio: var(--capture-aspect);
   margin-inline: auto;
   scroll-margin-top: var(--capture-scroll-clear, 56px);
+  container-type: size;
+  container-name: capture-stage;
 }
 [data-panel="2"][data-capturing] > legend { margin-bottom: 0; }
 [data-panel="2"][data-capturing] .video-capture[data-capture-layout="beside"] {
@@ -602,8 +604,12 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   z-index: 2;
   top: 46%;
   left: 50%;
-  width: 56%;
-  height: 62%;
+  box-sizing: border-box;
+  /* A head is taller than it is wide. The stage follows the camera frame, so a
+     landscape iPhone picture must not stretch this oval sideways. */
+  width: min(calc(62cqh * 3 / 4), 90cqw);
+  height: auto;
+  aspect-ratio: 3 / 4;
   border: 2px solid rgba(255, 255, 255, .88);
   border-radius: 50%;
   pointer-events: none;
