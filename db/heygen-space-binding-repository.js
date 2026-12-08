@@ -591,6 +591,15 @@ export function assertHeygenProviderReceiptTx(tx, input) {
   return value.providerBinding;
 }
 
+function retainedMarkerApplies(env, preflight, bootstrap) {
+  const vercel = String(env.VERCEL_ENV || '').trim().toLowerCase();
+  // Deployed production resolves through the live marker and never bootstraps.
+  if (preflight.environment === 'production' && vercel === 'production') return !bootstrap;
+  // Preview, and the verification binding it bootstraps, use that same read.
+  if (vercel === 'preview' || preflight.environment === 'verification') return true;
+  return false;
+}
+
 function dependenciesFor(trusted = {}) {
   const allowed = new Set([
     'env', 'now', 'executor', 'targetPreflight', 'lstat', 'loadTargetManifest', 'loadSchemaLock',
@@ -644,13 +653,17 @@ export function createHeygenSpaceBindingRepository(trustedDependencies = {}) {
     const preflight = await dependencies.targetPreflight(env, dependencies, operation);
     const anchorNow = exactDate(dependencies.now());
     const bootstrap = privateEvidenceDir !== null;
-    const markerManifest = !bootstrap && preflight.environment === 'production' && String(env.VERCEL_ENV || '').trim() === 'production'
+    const markerManifest = retainedMarkerApplies(env, preflight, bootstrap)
       ? await dependencies.loadPinnedHeygenSpaceMarkerManifest()
       : null;
     const identityRoot = markerManifest ? await dependencies.loadPinnedHeygenSpaceAnchorIdentity() : null;
-    let anchor = bootstrap
-      ? await dependencies.loadVerifiedHeygenSpaceAnchor({ privateEvidenceDirectory: privateEvidenceDir, now: anchorNow })
-      : identityRoot || await dependencies.loadPinnedHeygenSpaceAnchorProjection({ now: anchorNow });
+    // An active marker is the only freshness source. A missing or rejected
+    // live read must not fall through to the saved observation.
+    let anchor = markerManifest
+      ? identityRoot
+      : bootstrap
+        ? await dependencies.loadVerifiedHeygenSpaceAnchor({ privateEvidenceDirectory: privateEvidenceDir, now: anchorNow })
+        : await dependencies.loadPinnedHeygenSpaceAnchorProjection({ now: anchorNow });
     const credential = selectCredential(env);
     if (typeof anchor?.credentialKeyFingerprint !== 'string'
       || credentialKeyFingerprint(credential) !== anchor.credentialKeyFingerprint) {
@@ -667,7 +680,9 @@ export function createHeygenSpaceBindingRepository(trustedDependencies = {}) {
     }
     const proofNow = exactDate(dependencies.now());
     const proof = assertProofShape(dependencies.validateFreshHeygenQualification(anchor, qualification, { now: proofNow }));
-    const assertFreshProof = bootstrap ? dependencies.assertFreshHeygenBootstrapProof : dependencies.assertFreshHeygenSpaceProof;
+    const assertFreshProof = markerManifest || !bootstrap
+      ? dependencies.assertFreshHeygenSpaceProof
+      : dependencies.assertFreshHeygenBootstrapProof;
     assertFreshProof(proof, { now: proofNow });
     assertRuntimeInputsStable(env, preflight, credential, operation, markerAssetId);
     return { env, preflight, credential, operation, markerAssetId, proof, assertFreshProof, refs: evidenceRefs(proof) };

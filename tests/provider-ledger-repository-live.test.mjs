@@ -164,6 +164,7 @@ test('isolated live DB: real provider repository preserves source, replay, confl
       }),
       loadVerifiedHeygenSpaceAnchor: async () => ({ credentialKeyFingerprint: fixtureCredentialFingerprint }),
       loadPinnedHeygenSpaceAnchorProjection: async () => ({ credentialKeyFingerprint: fixtureCredentialFingerprint }),
+      loadPinnedHeygenSpaceMarkerManifest: async () => null,
       qualifyHeygenCredential: async () => ({}),
       validateFreshHeygenQualification: () => fixtureProof,
       assertFreshHeygenSpaceProof: proof => { assert.equal(proofBrand.has(proof), true); return proof; },

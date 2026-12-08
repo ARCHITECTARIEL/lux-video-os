@@ -236,6 +236,7 @@ function fixture(options = {}) {
       events.push('account-lock');
       executor.operations.push('account-lock');
     },
+    loadPinnedHeygenSpaceMarkerManifest: async () => null,
     ...(options.markerDependencies || {}),
   });
   return { repository, executor, env, events, verifiedProof };
@@ -579,6 +580,7 @@ test('credential mismatch with pinned anchor fails before any provider request',
       unpooledUrl: null,
     }),
     loadPinnedHeygenSpaceAnchorProjection: async () => ({ credentialKeyFingerprint: DIGESTS.credentialKey }),
+    loadPinnedHeygenSpaceMarkerManifest: async () => null,
     qualifyHeygenCredential: async () => { providerCalls += 1; throw new Error('must not run'); },
   });
   await assert.rejects(
@@ -722,6 +724,7 @@ test('default target preflight validates pinned URL and schema before provider a
     },
     databaseBindingSha256: () => DIGESTS.database,
     loadVerifiedHeygenSpaceAnchor: async () => Object.freeze({ credentialKeyFingerprint: DIGESTS.credentialKey }),
+    loadPinnedHeygenSpaceMarkerManifest: async () => null,
     loadPinnedHeygenSpaceAnchorProjection: async () => {
       order.push('load-anchor');
       return Object.freeze({ credentialKeyFingerprint: DIGESTS.credentialKey });
@@ -935,4 +938,151 @@ test('deployed marker mode resolves the existing production graph read-only and 
   assert.equal(executor.operations.slice(before).some(operation => /^(insert|update|delete):/.test(operation)), false);
   env.HEYGEN_SPACE_MARKER_ASSET_ID = 'changed-marker-id';
   assert.throws(() => marker.repository.assertFreshHeygenSpaceBinding(binding), { code: 'HEYGEN_BINDING_INPUT_DRIFT' });
+});
+
+test('deployed production does not fall back to the expired refresh when the live marker is rejected', async () => {
+  const databaseUrl = 'postgresql://user:secret@production.example.test/database?sslmode=require';
+  const calls = [];
+  const { repository } = fixture({
+    env: {
+      VERCEL_ENV: 'production',
+      VERCEL_PROJECT_ID: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
+      DATABASE_URL: databaseUrl,
+      HEYGEN_API_KEY: 'secret-test-key',
+      HEYGEN_SPACE_MARKER_ASSET_ID: 'synthetic-marker-id',
+    },
+    targetPreflight: async () => Object.freeze({
+      environment: 'production', projectId: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
+      databaseBindingSha256: DIGESTS.database, databaseUrl, unpooledUrl: null,
+    }),
+    markerDependencies: {
+      loadPinnedHeygenSpaceMarkerManifest: async () => ({ marker: true }),
+      loadPinnedHeygenSpaceAnchorIdentity: async () => ({ credentialKeyFingerprint: DIGESTS.credentialKey }),
+      loadPinnedHeygenSpaceAnchorProjection: async () => { calls.push('refresh'); throw new Error('expired refresh must not be used'); },
+      observePinnedHeygenSpaceMarker: async () => {
+        calls.push('marker-get');
+        throw Object.assign(new Error('marker missing'), { code: 'HEYGEN_SPACE_MARKER_NOT_FOUND' });
+      },
+    },
+  });
+  await assert.rejects(repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID }), { code: 'HEYGEN_SPACE_MARKER_NOT_FOUND' });
+  assert.deepEqual(calls, ['marker-get']);
+});
+
+function previewMarkerFixture({ env, observe, projection } = {}) {
+  const databaseUrl = env.DATABASE_URL;
+  const calls = [];
+  const built = fixture({
+    env,
+    targetPreflight: async () => Object.freeze({
+      environment: 'verification',
+      projectId: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
+      databaseBindingSha256: DIGESTS.database,
+      databaseUrl,
+      unpooledUrl: null,
+    }),
+    markerDependencies: {
+      loadPinnedHeygenSpaceMarkerManifest: async () => { calls.push('manifest'); return { marker: true }; },
+      loadPinnedHeygenSpaceAnchorIdentity: async () => { calls.push('identity'); return { credentialKeyFingerprint: DIGESTS.credentialKey }; },
+      loadPinnedHeygenSpaceAnchorProjection: async () => { calls.push('refresh'); throw new Error('expired refresh must not be used'); },
+      loadVerifiedHeygenSpaceAnchor: async () => { calls.push('private-anchor'); throw new Error('expired private anchor must not be used'); },
+      observePinnedHeygenSpaceMarker: async input => {
+        calls.push('marker-get');
+        return observe(input);
+      },
+      projectObservedHeygenSpaceMarker: () => {
+        calls.push('projection');
+        return projection || { credentialKeyFingerprint: DIGESTS.credentialKey };
+      },
+    },
+  });
+  return { ...built, calls };
+}
+
+test('preview verification resolution uses the live retained marker and fails closed without falling back', async () => {
+  const databaseUrl = 'postgresql://user:secret@verification.example.test/database?sslmode=require';
+  const env = {
+    VERCEL_ENV: 'preview',
+    VIDEO_OS_SPACE_BINDING_ENVIRONMENT: 'verification',
+    DATABASE_URL: databaseUrl,
+    HEYGEN_API_KEY: 'secret-test-key',
+    HEYGEN_SPACE_MARKER_ASSET_ID: 'synthetic-marker-id',
+  };
+  const accepted = previewMarkerFixture({
+    env,
+    observe: input => {
+      assert.equal(input.markerAssetId, 'synthetic-marker-id');
+      assert.equal(input.apiKey, 'secret-test-key');
+      return { observedAt: '2026-10-01T16:00:00.500Z', freshnessEvidenceSha256: 'b'.repeat(64) };
+    },
+  });
+  await accepted.repository.bootstrapVerifiedHeygenSpaceBinding({ accountId: ACCOUNT_ID, privateEvidenceDir: PRIVATE_EVIDENCE_DIR });
+  accepted.calls.length = 0;
+  const binding = await accepted.repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID });
+  assert.equal(binding.environment, 'verification');
+  assert.deepEqual(accepted.calls, ['manifest', 'identity', 'marker-get', 'projection']);
+  assert.equal(accepted.events.includes('assert-bootstrap-proof'), false);
+
+  for (const [label, error] of [
+    ['missing', Object.assign(new Error('missing'), { code: 'HEYGEN_SPACE_MARKER_NOT_FOUND' })],
+    ['mismatched', Object.assign(new Error('mismatched'), { code: 'HEYGEN_SPACE_MARKER_IDENTITY_MISMATCH' })],
+  ]) {
+    const rejected = previewMarkerFixture({
+      env,
+      observe: () => { throw error; },
+    });
+    await assert.rejects(
+      rejected.repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID }),
+      failure => failure.code === error.code,
+      label,
+    );
+    assert.equal(rejected.calls.includes('refresh'), false, label);
+    assert.equal(rejected.calls.includes('private-anchor'), false, label);
+  }
+
+  const unset = { ...env };
+  delete unset.HEYGEN_SPACE_MARKER_ASSET_ID;
+  const missingId = previewMarkerFixture({
+    env: unset,
+    observe: input => {
+      assert.equal(input.markerAssetId, undefined);
+      throw Object.assign(new Error('id required'), { code: 'HEYGEN_SPACE_MARKER_ID_INVALID' });
+    },
+  });
+  await assert.rejects(missingId.repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID }), { code: 'HEYGEN_SPACE_MARKER_ID_INVALID' });
+  assert.equal(missingId.calls.includes('refresh'), false);
+});
+
+test('verification binding bootstrap uses the live retained marker instead of the expired private anchor', async () => {
+  const databaseUrl = 'postgresql://user:secret@verification.example.test/database?sslmode=require';
+  const { repository, calls, events, executor } = previewMarkerFixture({
+    env: {
+      VIDEO_OS_SPACE_BINDING_ENVIRONMENT: 'verification',
+      DATABASE_URL: databaseUrl,
+      HEYGEN_API_KEY: 'secret-test-key',
+      HEYGEN_SPACE_MARKER_ASSET_ID: 'synthetic-marker-id',
+    },
+    observe: input => {
+      assert.equal(input.markerAssetId, 'synthetic-marker-id');
+      return { observedAt: '2026-10-01T16:00:00.500Z', freshnessEvidenceSha256: 'b'.repeat(64) };
+    },
+  });
+  const binding = await repository.bootstrapVerifiedHeygenSpaceBinding({
+    accountId: ACCOUNT_ID,
+    privateEvidenceDir: PRIVATE_EVIDENCE_DIR,
+  });
+  assert.equal(binding.environment, 'verification');
+  assert.deepEqual(calls, ['manifest', 'identity', 'marker-get', 'projection']);
+  assert.equal(events.includes('assert-bootstrap-proof'), false);
+  assert.equal(events.includes('assert-proof'), true);
+  assert.equal(executor.state.bindings.length, 1);
+  calls.length = 0;
+  const replay = await repository.bootstrapVerifiedHeygenSpaceBinding({
+    accountId: ACCOUNT_ID,
+    privateEvidenceDir: PRIVATE_EVIDENCE_DIR,
+  });
+  assert.equal(replay.environment, 'verification');
+  assert.equal(calls.includes('private-anchor'), false);
+  assert.equal(calls.includes('refresh'), false);
+  assert.equal(calls.includes('marker-get'), true);
 });
