@@ -29,12 +29,9 @@ export const ENROLLMENT_MEDIA_LIMITS = Object.freeze({
   audioChannels: 1,
   audioBitsPerSample: 16,
   minimumAudioRmsDbfs: -50,
-  // Phone recorders use separate audio and video clocks. The allowed gap is
-  // 12% of the shorter track, at least 2s and at most 5s. A single extraction
-  // pass must still agree with the WAV it wrote within half a second.
-  streamDurationToleranceFloorMs: 2_000,
-  streamDurationToleranceCapMs: 5_000,
-  streamDurationToleranceRatio: 0.12,
+  // Phone recorders use separate audio and video clocks. A large gap is logged
+  // and accepted. One extraction pass must still agree with the WAV it wrote.
+  streamGapLogMs: 2_000,
   extractionDurationConsistencyMs: 500,
   overallTimeoutMs: 90_000,
   maximumOverallTimeoutMs: 120_000,
@@ -256,6 +253,13 @@ function assertInspectionProcess(result) {
   }
 }
 
+function lineStartMs(line) {
+  const match = /(?:^|[,\s])start[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(line || '');
+  if (!match) return undefined;
+  const ms = Number(match[1]) * 1_000;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 function inputStreamMetadata(stderr) {
   const inputSection = String(stderr).split(/\r?\nStream mapping:/, 1)[0];
   const lines = inputSection.split(/\r?\n/);
@@ -286,6 +290,8 @@ function inputStreamMetadata(stderr) {
     audioCodec: /Audio:\s*([^\s,]+)/.exec(audios[0] || '')?.[1]?.toLowerCase(),
     frameRate: frameRateMatch ? Number(frameRateMatch[1]) : undefined,
     declaredDurationMs,
+    videoStartMs: lineStartMs(videos[0]),
+    audioStartMs: lineStartMs(audios[0]),
     rotationDegrees: rotationMatch ? Number(rotationMatch[1]) : 0,
   };
 }
@@ -518,46 +524,45 @@ function containerGuessFromMagic(buffer) {
   return 'unknown';
 }
 
-function clamp(value, minimum, maximum) {
-  return Math.min(maximum, Math.max(minimum, value));
-}
-
-export function streamDurationToleranceMs(videoDurationMs, audioDurationMs) {
-  const basis = Math.min(videoDurationMs, audioDurationMs);
-  return clamp(
-    Math.max(ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceFloorMs, ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceRatio * basis),
-    ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceFloorMs,
-    ENROLLMENT_MEDIA_LIMITS.streamDurationToleranceCapMs,
-  );
-}
-
 function safeMediaToken(value) {
   const cleaned = redactMediaDiagnostics(value, {});
   return /^[a-z0-9][a-z0-9._+-]{0,31}$/i.test(cleaned) ? cleaned : undefined;
 }
 
-export function logStreamDurationMismatch({
+function finiteMs(value) {
+  return Number.isFinite(value) ? Math.round(value) : undefined;
+}
+
+export function extractionDurationsDisagree(extractionMs, wavMs) {
+  return Math.abs(extractionMs - wavMs) > ENROLLMENT_MEDIA_LIMITS.extractionDurationConsistencyMs;
+}
+
+export function logStreamGap({
   videoMs,
   audioMs,
   extractionMs,
-  toleranceMs,
   container,
   videoCodec,
   audioCodec,
+  inspectionStderr = '',
   processArch = process.arch,
   log = logEvent,
 } = {}) {
+  const timing = inputStreamMetadata(inspectionStderr);
   const fields = {
-    videoMs: Math.round(videoMs),
-    audioMs: Math.round(audioMs),
-    extractionMs: Math.round(extractionMs),
-    toleranceMs: Math.round(toleranceMs),
+    videoMs: finiteMs(videoMs),
+    audioMs: finiteMs(audioMs),
+    extractionMs: finiteMs(extractionMs),
+    gapMs: finiteMs(Math.abs(videoMs - audioMs)),
     container: safeMediaToken(container),
     videoCodec: safeMediaToken(videoCodec),
     audioCodec: safeMediaToken(audioCodec),
     processArch: safeMediaToken(processArch),
+    containerDurationMs: finiteMs(timing.declaredDurationMs),
+    videoStartMs: finiteMs(timing.videoStartMs),
+    audioStartMs: finiteMs(timing.audioStartMs),
   };
-  log('enrollment.media.stream_duration_mismatch', fields);
+  log('enrollment.media.stream_gap', fields);
   return fields;
 }
 
@@ -690,24 +695,11 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   const audioDurationMs = wav.durationMs;
   const extractionDurationMs = audioProgress.durationMs;
   const durationMs = Math.min(videoDurationMs, audioDurationMs);
-  const toleranceMs = streamDurationToleranceMs(videoDurationMs, audioDurationMs);
   if (videoDurationMs < ENROLLMENT_MEDIA_LIMITS.minDurationMs || audioDurationMs < ENROLLMENT_MEDIA_LIMITS.minDurationMs) {
     fail('DURATION_MINIMUM', 'Enrollment source must be at least 5 seconds.');
   }
-  const streamsDisagree = Math.abs(videoDurationMs - audioDurationMs) > toleranceMs;
-  const extractionDisagrees = Math.abs(extractionDurationMs - audioDurationMs) > ENROLLMENT_MEDIA_LIMITS.extractionDurationConsistencyMs;
-  if (streamsDisagree || extractionDisagrees) {
-    logStreamDurationMismatch({
-      videoMs: videoDurationMs,
-      audioMs: audioDurationMs,
-      extractionMs: extractionDurationMs,
-      toleranceMs,
-      container: container.container,
-      videoCodec: streams.videoCodec,
-      audioCodec: streams.audioCodec,
-      log,
-    });
-    fail('STREAM_DURATION_MISMATCH', 'Enrollment source audio and video durations do not match.');
+  if (extractionDurationsDisagree(extractionDurationMs, audioDurationMs)) {
+    fail('STREAM_DURATION_MISMATCH', 'Enrollment audio extraction does not match the written WAV.');
   }
   if (videoDurationMs > ENROLLMENT_MEDIA_LIMITS.maxDurationMs || audioDurationMs > ENROLLMENT_MEDIA_LIMITS.maxDurationMs) {
     fail('DURATION_LIMIT', 'Enrollment source exceeds 60 seconds.');
@@ -718,6 +710,18 @@ export async function prepareEnrollmentMedia({ filePath, expectedSha256, consent
   assertStableFile(before, after);
   if (await hashFile(pathname) !== expected) fail('SOURCE_CHANGED', 'Enrollment source changed during processing.');
   remainingTimeout(deadlineAt);
+  if (Math.abs(videoDurationMs - audioDurationMs) > ENROLLMENT_MEDIA_LIMITS.streamGapLogMs) {
+    logStreamGap({
+      videoMs: videoDurationMs,
+      audioMs: audioDurationMs,
+      extractionMs: extractionDurationMs,
+      container: container.container,
+      videoCodec: streams.videoCodec,
+      audioCodec: streams.audioCodec,
+      inspectionStderr: inspection.stderr,
+      log,
+    });
+  }
 
   const audioSha256 = createHash('sha256').update(audioBuffer).digest('hex');
   return {
