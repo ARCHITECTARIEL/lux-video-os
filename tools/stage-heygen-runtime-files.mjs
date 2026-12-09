@@ -12,6 +12,7 @@ export async function heygenRuntimeFiles(root) {
     'config/heygen-space-marker.json',
     'config/heygen-space-refresh.json',
     'config/database-target.verification.json',
+    'config/database-target.preview.json',
     'config/database-target.production.json',
     'config/database-schema.lock.json',
     'drizzle/meta/_journal.json',

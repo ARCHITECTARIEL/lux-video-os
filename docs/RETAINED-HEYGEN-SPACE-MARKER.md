@@ -8,11 +8,11 @@ The marker is the existing 95-byte synthetic gray PNG fixture. It contains no cu
 
 ## Authority boundary
 
-`config/heygen-space-marker.json` declares the authority mode. `marker: null` leaves the released 24-hour refresh path in force. An active reviewed marker selects the live-read path in deployed production, on Preview, and for verification binding bootstrap, with **no fallback** to the static refresh or the original private-evidence anchor. No browser field or environment flag can select a weaker mode.
+`config/heygen-space-marker.json` declares the authority mode. `marker: null` leaves the released 24-hour refresh path in force. An active reviewed marker selects the live-read path in deployed production, on Preview, for a Preview-database bootstrap, and for verification binding bootstrap, with **no fallback** to the static refresh or the original private-evidence anchor. No browser field or environment flag can select a weaker mode.
 
 An active manifest pins the digest of one asset ID, original fixture and credential identity, owner digest, provider-space fingerprint, upload time and type, and protected upload/read receipt digests. The raw asset ID belongs only in `HEYGEN_SPACE_MARKER_ASSET_ID` for production and Preview, plus protected operator evidence. The manifest and exact packaged copies must match the source pin; the secret must match its asset-ID digest.
 
-For each binding resolution, the server validates the pinned production database, qualifies the current HeyGen key/profile, then makes one bounded `GET /v3/assets/{id}`. It requires the exact ID, owner, type, upload time, and space. It discards raw provider values after producing a branded proof valid for at most 60 seconds. A missing, deleted, mismatched, or unreadable marker holds creation before any provider upload or clone. Existing binding, scope, and promotion rows stay unchanged.
+For each binding resolution, the server validates the pinned database for that environment, qualifies the current HeyGen key/profile, then makes one bounded `GET /v3/assets/{id}`. It requires the exact ID, owner, type, upload time, and space. It discards raw provider values after producing a branded proof valid for at most 60 seconds. A missing, deleted, mismatched, or unreadable marker holds creation before any provider upload or clone. Existing binding, scope, and promotion rows stay unchanged.
 
 ## Activation sequence
 

@@ -43,6 +43,9 @@ const TARGET_PATHS = Object.freeze({
   verification: fileURLToPath(BUNDLED
     ? new URL('./runtime-repository/config/database-target.verification.json', import.meta.url)
     : new URL('../config/database-target.verification.json', import.meta.url)),
+  preview: fileURLToPath(BUNDLED
+    ? new URL('./runtime-repository/config/database-target.preview.json', import.meta.url)
+    : new URL('../config/database-target.preview.json', import.meta.url)),
   production: fileURLToPath(BUNDLED
     ? new URL('./runtime-repository/config/database-target.production.json', import.meta.url)
     : new URL('../config/database-target.production.json', import.meta.url)),
@@ -53,6 +56,7 @@ const TARGET_PATHS = Object.freeze({
 // the pin has to be deliberately recomputed and reviewed, same as before.
 const PINNED_TARGET_CANONICAL_SHA256 = Object.freeze({
   verification: '2bb9ea3cfafa560248ba9caf02e0f6bd4d2c85b03b5a6a75450b2934c49f0d8e',
+  preview: '704e97add5260f53340362f6d4223da5f5e7d140d8a6b20a09fd412bf89eb020',
   production: '0207fdc0d223cd91e94478623502472d89eb2b2b3aadcf137c2b8584c32fc3d1',
 });
 const PINNED_APPLICATION_PROJECT_ID = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
@@ -200,10 +204,10 @@ function providerOriginScopeKey(credentialScopeFingerprint) {
   return createHash('sha256').update(PROVIDER_CREDENTIAL_SCOPE_DOMAIN).update(credentialScopeFingerprint, 'utf8').digest('hex');
 }
 
-// Returns the validated binding environment ('verification' or 'production').
-// Two independent concerns are checked here and must both keep holding:
-// Administrative bootstrap is forbidden in deployed production. Runtime
-// resolution may use only the pinned Vercel project and production target.
+// Returns the validated binding environment ('verification', 'preview', or 'production').
+// Administrative bootstrap is forbidden in deployed production. Deployed
+// production cannot select the Preview database, and Preview cannot select
+// the production database.
 function assertBindingEnvironment(env, operation = 'bootstrap') {
   if (operation !== 'bootstrap' && operation !== 'resolve') {
     throw failure('HEYGEN_BINDING_OPERATION_UNSUPPORTED', 'Binding operation is unsupported.');
@@ -223,8 +227,8 @@ function assertBindingEnvironment(env, operation = 'bootstrap') {
     }
     return 'production';
   }
-  if (requested !== 'verification' && requested !== 'production') {
-    throw failure('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED', 'Only the pinned verification or production target is supported.');
+  if (requested !== 'verification' && requested !== 'preview' && requested !== 'production') {
+    throw failure('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED', 'Only the pinned verification, preview, or production target is supported.');
   }
   if (requested === 'production') {
     const confirmed = typeof env.VIDEO_OS_PRODUCTION_BINDING_CONFIRMED === 'string'
@@ -261,7 +265,11 @@ async function defaultTargetPreflight(env, dependencies, operation) {
     requiredEnvironment: environment,
   });
   const targetCanonicalSha256 = createHash('sha256').update(canonicalJsonBytes(targetEvidence.target)).digest('hex');
-  const expectedBinding = environment === 'production' ? 'canonical-repository-manifest' : 'verification-manifest';
+  const expectedBinding = environment === 'production'
+    ? 'canonical-repository-manifest'
+    : environment === 'preview'
+      ? 'preview-manifest'
+      : 'verification-manifest';
   if (targetCanonicalSha256 !== PINNED_TARGET_CANONICAL_SHA256[environment]
     || targetEvidence.targetManifestBinding !== expectedBinding) {
     throw failure('TARGET_MANIFEST_UNBOUND', `Pinned ${environment} target manifest changed.`);
@@ -467,7 +475,7 @@ function makeBinding({ accountId, preflight, proof, binding, scope, promotion })
 function assertBindingIdentity(binding) {
   if (!BINDING_BRANDS.has(binding) || !Object.isFrozen(binding)
     || binding.version !== HEYGEN_SPACE_BINDING_VERSION || binding.provider !== 'heygen'
-    || binding.scopeType !== 'space' || !['verification', 'production'].includes(binding.environment)) {
+    || binding.scopeType !== 'space' || !['verification', 'preview', 'production'].includes(binding.environment)) {
     throw failure('HEYGEN_SPACE_BINDING_UNVERIFIED', 'HeyGen space binding is not verified.');
   }
   exactText(binding.projectId, 'binding projectId', 255);
@@ -595,8 +603,9 @@ function retainedMarkerApplies(env, preflight, bootstrap) {
   const vercel = String(env.VERCEL_ENV || '').trim().toLowerCase();
   // Deployed production resolves through the live marker and never bootstraps.
   if (preflight.environment === 'production' && vercel === 'production') return !bootstrap;
-  // Preview, and the verification binding it bootstraps, use that same read.
-  if (vercel === 'preview' || preflight.environment === 'verification') return true;
+  // Preview runtime, the Preview database, and the isolated verification
+  // binding use that same read. Local bootstrap can leave VERCEL_ENV unset.
+  if (vercel === 'preview' || preflight.environment === 'preview' || preflight.environment === 'verification') return true;
   return false;
 }
 
