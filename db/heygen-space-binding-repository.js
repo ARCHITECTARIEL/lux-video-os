@@ -394,6 +394,13 @@ async function ensureBootstrapBindingTx(tx, { accountId, preflight, proof, refs 
   throw failure('HEYGEN_SPACE_BINDING_CONFLICT', 'HeyGen space binding could not be established atomically.', 409);
 }
 
+function pinnedPromotionObservedAt(proof) {
+  // A live marker proof carries the immutable original observation and a newer
+  // read. The promotion records the original, which is what a later resolve
+  // compares. The fresh read changes on every check and is not stored here.
+  return proof.originSpaceObservedAt || proof.spaceObservedAt;
+}
+
 function exactExistingPromotion(promotion, binding, scope, proof, refs) {
   const observedAt = promotion?.observedAt instanceof Date
     ? promotion.observedAt.toISOString()
@@ -406,7 +413,7 @@ function exactExistingPromotion(promotion, binding, scope, proof, refs) {
     || promotion.originScopeKey !== binding.originScopeKey
     || promotion.verifiedAccountScopeId !== scope.id || promotion.state !== 'verified'
     || promotion.evidenceDigest !== proof.identityDigest || promotion.evidenceRef !== refs.promotion
-    || observedAt !== (proof.originSpaceObservedAt || proof.spaceObservedAt) || verifiedAt == null
+    || observedAt !== pinnedPromotionObservedAt(proof) || verifiedAt == null
     || Date.parse(verifiedAt) < Date.parse(observedAt) || promotion.revokedAt !== null) {
     throw failure('HEYGEN_SPACE_PROMOTION_CONFLICT', 'Existing HeyGen space promotion conflicts with pinned evidence.', 409);
   }
@@ -438,7 +445,7 @@ async function ensurePromotionTx(tx, { accountId, binding, scope, proof, refs, n
     state: 'verified',
     evidenceDigest: proof.identityDigest,
     evidenceRef: refs.promotion,
-    observedAt: new Date(proof.spaceObservedAt),
+    observedAt: new Date(pinnedPromotionObservedAt(proof)),
     verifiedAt: now,
   }).returning();
   return exactExistingPromotion(created, binding, scope, proof, refs);

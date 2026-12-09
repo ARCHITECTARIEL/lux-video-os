@@ -972,11 +972,13 @@ test('deployed production does not fall back to the expired refresh when the liv
   assert.deepEqual(calls, ['marker-get']);
 });
 
-function previewMarkerFixture({ env, observe, projection, environment = 'verification' } = {}) {
+function previewMarkerFixture({ env, observe, projection, environment = 'verification', proof: liveProof, executor } = {}) {
   const databaseUrl = env.DATABASE_URL;
   const calls = [];
   const built = fixture({
     env,
+    executor,
+    proof: liveProof,
     targetPreflight: async () => Object.freeze({
       environment,
       projectId: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
@@ -1190,4 +1192,92 @@ test('local preview bootstrap uses the live retained marker when it is active', 
   assert.equal(events.includes('assert-bootstrap-proof'), false);
   assert.equal(events.includes('private-anchor'), false);
   assert.equal(calls.includes('refresh'), false);
+});
+
+function liveMarkerProof(spaceObservedAt = '2026-10-01T16:00:00.500Z') {
+  const origin = proof();
+  const observedMs = Date.parse(spaceObservedAt);
+  return Object.freeze({
+    ...origin,
+    originSpaceObservedAt: origin.spaceObservedAt,
+    spaceObservedAt,
+    anchorExpiresAt: new Date(observedMs + 60_000).toISOString(),
+    freshnessEvidenceSha256: 'b'.repeat(64),
+  });
+}
+
+async function assertLiveMarkerBootstrapSavesOriginalObservation(environment) {
+  const live = liveMarkerProof();
+  const databaseUrl = environment === 'preview'
+    ? 'postgresql://neondb_owner:synthetic@preview.example.test/neondb?sslmode=require'
+    : 'postgresql://user:secret@verification.example.test/database?sslmode=require';
+  const env = {
+    VIDEO_OS_SPACE_BINDING_ENVIRONMENT: environment,
+    DATABASE_URL: databaseUrl,
+    HEYGEN_API_KEY: 'secret-test-key',
+    HEYGEN_SPACE_MARKER_ASSET_ID: 'synthetic-marker-id',
+  };
+  const { repository, executor } = previewMarkerFixture({
+    environment,
+    proof: live,
+    env,
+    observe: input => {
+      assert.equal(input.markerAssetId, 'synthetic-marker-id');
+      return { observedAt: live.spaceObservedAt, freshnessEvidenceSha256: live.freshnessEvidenceSha256 };
+    },
+  });
+  const binding = await repository.bootstrapVerifiedHeygenSpaceBinding({
+    accountId: ACCOUNT_ID,
+    privateEvidenceDir: PRIVATE_EVIDENCE_DIR,
+  });
+  assert.equal(binding.environment, environment);
+  assert.equal(binding.originSpaceObservedAt, live.originSpaceObservedAt);
+  assert.equal(binding.spaceObservedAt, live.spaceObservedAt);
+  assert.notEqual(binding.spaceObservedAt, binding.originSpaceObservedAt);
+  assert.equal(executor.state.promotions.length, 1);
+  assert.equal(executor.state.promotions[0].state, 'verified');
+  assert.equal(executor.state.promotions[0].observedAt.toISOString(), live.originSpaceObservedAt);
+  assert.equal(executor.operations.at(-1), 'commit');
+
+  const replay = await repository.bootstrapVerifiedHeygenSpaceBinding({
+    accountId: ACCOUNT_ID,
+    privateEvidenceDir: PRIVATE_EVIDENCE_DIR,
+  });
+  assert.equal(replay.promotionId, binding.promotionId);
+  assert.equal(executor.state.promotions.length, 1);
+  assert.equal(executor.state.promotions[0].observedAt.toISOString(), live.originSpaceObservedAt);
+
+  const later = liveMarkerProof('2026-10-01T16:00:30.000Z');
+  const resolved = previewMarkerFixture({
+    environment,
+    executor,
+    proof: later,
+    env,
+    observe: () => ({ observedAt: later.spaceObservedAt, freshnessEvidenceSha256: later.freshnessEvidenceSha256 }),
+  });
+  const before = executor.operations.length;
+  const again = await resolved.repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID });
+  assert.equal(again.environment, environment);
+  assert.equal(again.promotionId, binding.promotionId);
+  assert.equal(again.originSpaceObservedAt, live.originSpaceObservedAt);
+  assert.equal(again.spaceObservedAt, later.spaceObservedAt);
+  assert.equal(executor.state.promotions.length, 1);
+  assert.equal(executor.state.promotions[0].observedAt.toISOString(), live.originSpaceObservedAt);
+  assert.equal(executor.operations.slice(before).some(operation => /^(insert|update|delete):/.test(operation)), false);
+
+  executor.state.promotions[0].observedAt = new Date(later.spaceObservedAt);
+  await assert.rejects(
+    resolved.repository.resolveFreshHeygenSpaceBinding({ accountId: ACCOUNT_ID }),
+    { code: 'HEYGEN_SPACE_PROMOTION_CONFLICT' },
+  );
+  assert.equal(executor.state.promotions[0].observedAt.toISOString(), later.spaceObservedAt);
+  assert.equal(executor.operations.at(-1), 'rollback');
+}
+
+test('live-marker preview bootstrap saves the original observation and a later resolve accepts it', async () => {
+  await assertLiveMarkerBootstrapSavesOriginalObservation('preview');
+});
+
+test('live-marker verification bootstrap saves the original observation and a later resolve accepts it', async () => {
+  await assertLiveMarkerBootstrapSavesOriginalObservation('verification');
 });
