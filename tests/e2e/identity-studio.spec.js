@@ -995,53 +995,85 @@ async function recordingFrame(page) {
     };
     const stop = document.querySelector('#stop-recording');
     const line = document.querySelector('.script-line-current');
+    const script = document.querySelector('#teleprompter-script');
     const stopBox = stop.getBoundingClientRect();
     const lineBox = line.getBoundingClientRect();
     const stage = document.querySelector('#video-stage').getBoundingClientRect();
     const face = document.querySelector('#face-guide').getBoundingClientRect();
+    const scriptHost = script.getBoundingClientRect();
+    const scriptStyle = getComputedStyle(script);
+    const scriptBox = {
+      top: scriptHost.top + (parseFloat(scriptStyle.borderTopWidth) || 0),
+      left: scriptHost.left + (parseFloat(scriptStyle.borderLeftWidth) || 0),
+      right: scriptHost.left + (parseFloat(scriptStyle.borderLeftWidth) || 0) + script.clientWidth,
+      bottom: scriptHost.top + (parseFloat(scriptStyle.borderTopWidth) || 0) + script.clientHeight,
+    };
+    const inside = box => {
+      const width = Math.max(0, Math.min(box.right, scriptBox.right) - Math.max(box.left, scriptBox.left));
+      const height = Math.max(0, Math.min(box.bottom, scriptBox.bottom) - Math.max(box.top, scriptBox.top));
+      const area = box.width * box.height;
+      return area > 0 ? (width * height) / area : 0;
+    };
     const hit = document.elementFromPoint(stopBox.left + (stopBox.width / 2), stopBox.top + (stopBox.height / 2));
+    const column = document.querySelector('#teleprompter').getBoundingClientRect();
     return {
       scroll: fieldset.scrollTop,
       line: ratio(line),
+      script: inside(lineBox),
       stop: ratio(stop),
       tap: Boolean(hit && (hit === stop || stop.contains(hit))),
       text: line.textContent,
       stage: { w: stage.width, h: stage.height },
       face: { w: face.width, h: face.height },
+      column: Math.round(column.width),
       overlap: lineBox.left < stage.right - 1 && lineBox.right > stage.left + 1 && lineBox.top < stage.bottom - 1 && lineBox.bottom > stage.top + 1,
     };
   });
 }
 
 test('during recording the current script line and Stop stay inside the dialog', async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(360_000);
   await page.clock.install();
-  const scenes = [
-    { viewport: { width: 390, height: 844 }, camera: { width: 720, height: 1280 }, oval: [225, 299] },
-    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, oval: [92, 122] },
-    { viewport: { width: 414, height: 896 }, camera: { width: 720, height: 1280 }, oval: [249, 332] },
-    { viewport: { width: 414, height: 896 }, camera: { width: 1280, height: 720 }, oval: [98, 131] },
-    { viewport: { width: 375, height: 667 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 375, height: 667 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 360, height: 640 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 360, height: 640 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 320, height: 568 }, camera: { width: 720, height: 1280 }, oval: [110, 146] },
-    { viewport: { width: 320, height: 568 }, camera: { width: 1280, height: 720 }, oval: [43, 58] },
-    { viewport: { width: 768, height: 1024 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 768, height: 1024 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 844, height: 390 }, camera: { width: 720, height: 1280 }, oval: [22, 29] },
-    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 }, oval: [22, 29] },
-    { viewport: { width: 932, height: 430 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 932, height: 430 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 740, height: 360 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 740, height: 360 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 667, height: 375 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 667, height: 375 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 1024, height: 768 }, camera: { width: 720, height: 1280 } },
-    { viewport: { width: 1024, height: 768 }, camera: { width: 1280, height: 720 } },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 720, height: 1280 }, oval: [188, 250] },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, oval: [150, 200] },
+  const viewports = [
+    { width: 390, height: 844 },
+    { width: 414, height: 896 },
+    { width: 375, height: 667 },
+    { width: 360, height: 640 },
+    { width: 320, height: 568 },
+    { width: 768, height: 1024 },
+    { width: 844, height: 390 },
+    { width: 932, height: 430 },
+    { width: 740, height: 360 },
+    { width: 667, height: 375 },
+    { width: 1024, height: 768 },
+    { width: 1280, height: 800 },
   ];
+  const cameras = [
+    { width: 720, height: 1280 },
+    { width: 1080, height: 1920 },
+    { width: 1280, height: 720 },
+    { width: 1920, height: 1080 },
+    { width: 640, height: 480 },
+    { width: 3840, height: 720 },
+  ];
+  const ovals = {
+    '390x844:720x1280': [225, 299],
+    '390x844:1280x720': [92, 122],
+    '414x896:720x1280': [249, 332],
+    '414x896:1280x720': [98, 131],
+    '320x568:720x1280': [110, 146],
+    '320x568:1280x720': [43, 58],
+    '844x390:720x1280': [22, 29],
+    '844x390:1280x720': [22, 29],
+    '844x390:3840x720': [22, 29],
+    '1280x800:720x1280': [188, 250],
+    '1280x800:1280x720': [150, 200],
+  };
+  const scenes = viewports.flatMap(viewport => cameras.map(camera => ({
+    viewport,
+    camera,
+    oval: ovals[`${viewport.width}x${viewport.height}:${camera.width}x${camera.height}`],
+  })));
   for (const scene of scenes) {
     await page.setViewportSize(scene.viewport);
     await page.addInitScript(({ width, height }) => {
@@ -1071,6 +1103,7 @@ test('during recording the current script line and Stop stay inside the dialog',
       const lineLabel = `${label} line ${index + 1} ${frame.text}`;
       expect(frame.scroll, lineLabel).toBe(0);
       expect(frame.line, lineLabel).toBeGreaterThanOrEqual(0.99);
+      expect(frame.script, lineLabel).toBeGreaterThanOrEqual(0.99);
       expect(frame.stop, lineLabel).toBeGreaterThanOrEqual(0.99);
       expect(frame.tap, lineLabel).toBe(true);
       expect(frame.overlap, lineLabel).toBe(false);

@@ -1871,11 +1871,13 @@ function fitCaptureStage() {
   const fromDialog = visible.bottom - stageTop - scriptReserve - controlsReserve - 6;
   const fromField = panel.clientHeight - (stageTop - panel.getBoundingClientRect().top) - scriptReserve - controlsReserve - 6;
   const raw = Math.min(640, fromDialog, fromField);
-  const scriptColumn = sideways ? 228 : 0;
+  const scriptColumn = sideways ? 320 : 0;
   const parentWidth = Math.max(48, capture.clientWidth - scriptColumn - (sideways ? 8 : 0));
   const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
   const width = Math.min(parentWidth, Math.max(32, raw > 0 ? raw * ratio : 32));
-  const height = Math.min(Math.max(raw, 32), width / ratio);
+  const controlBlock = controlsVisible ? Math.ceil(controls.getBoundingClientRect().height) + 8 : 48;
+  let height = Math.min(Math.max(raw, 32), width / ratio);
+  if (sideways && raw > 0) height = Math.max(height, Math.min(raw, controlBlock + 80));
   stage.style.width = `${Math.round(width)}px`;
   stage.style.height = `${Math.round(height)}px`;
   stage.style.maxHeight = `${Math.round(height)}px`;
@@ -1883,7 +1885,7 @@ function fitCaptureStage() {
   else capture.style.removeProperty('grid-template-rows');
   const band = $('#teleprompter');
   if (band) {
-    if (sideways) band.style.maxHeight = `${Math.max(64, Math.round(height - 72))}px`;
+    if (sideways) band.style.maxHeight = `${Math.max(80, Math.round(height - controlBlock))}px`;
     else band.style.removeProperty('max-height');
   }
   const script = $('#teleprompter-script');
@@ -1931,7 +1933,7 @@ function shrinkStage(overflow) {
   if (!stage || overflow <= 1) return;
   const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
   const capture = stage.parentElement;
-  const scriptColumn = capture?.dataset.scriptLayout === 'beside' ? 228 : 0;
+  const scriptColumn = capture?.dataset.scriptLayout === 'beside' ? 320 : 0;
   const parentWidth = Math.max(88, (capture?.clientWidth || 0) - scriptColumn);
   const height = Math.max(32, stage.getBoundingClientRect().height - overflow);
   const width = Math.min(parentWidth, Math.max(32, height * ratio));
@@ -1941,7 +1943,7 @@ function shrinkStage(overflow) {
   stage.style.maxHeight = `${Math.round(nextHeight)}px`;
   if (capture?.dataset.scriptLayout === 'beside') capture.style.gridTemplateRows = `${Math.round(nextHeight)}px`;
   const band = $('#teleprompter');
-  if (band && capture?.dataset.scriptLayout === 'beside') band.style.maxHeight = `${Math.max(64, Math.round(nextHeight - 72))}px`;
+  if (band && capture?.dataset.scriptLayout === 'beside') band.style.maxHeight = `${Math.max(80, Math.round(nextHeight - 56))}px`;
   const script = $('#teleprompter-script');
   const current = script?.querySelector('.script-line-current');
   if (script && current) revealCurrentScriptLine(script, current);
@@ -2166,9 +2168,10 @@ function revealCurrentScriptLine(script, line) {
   const lineBox = line.getBoundingClientRect();
   const panelBox = script.getBoundingClientRect();
   if (panelBox.height <= 0) return;
-  if (lineBox.top < panelBox.top - 1 || lineBox.bottom > panelBox.bottom + 1) {
-    script.scrollTop += lineBox.top - panelBox.top;
-  }
+  const topGap = lineBox.top - panelBox.top;
+  const bottomGap = lineBox.bottom - panelBox.bottom;
+  if (topGap < 0 || bottomGap > 0) script.scrollTop += topGap;
+  if (line.getBoundingClientRect().top < panelBox.top) script.scrollTop -= 1;
 }
 
 function renderTeleprompter(elapsedSeconds = state.scriptElapsed || 0) {
