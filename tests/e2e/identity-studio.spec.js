@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
+import { ENROLLMENT_SCRIPT_LINES, scriptLineDurationSeconds } from '../../public/script-pace.js';
 
 const account = { ok: true, signedIn: true, email: 'owner@example.com', account: { accountId: 'owner-a', name: 'Owner' } };
 const IDS = {
@@ -1031,6 +1032,57 @@ async function recordingFrame(page) {
   });
 }
 
+test('tapping the script jumps one line and leaves the recording running', async ({ page }) => {
+  await page.clock.install();
+  await installRecorder(page, { infiniteDuration: true });
+  await mockApp(page);
+  await openToVideo(page);
+  await page.getByRole('button', { name: 'Record video' }).click();
+  await expect(page.locator('#countdown')).toHaveText('3');
+  await page.clock.fastForward(3_000);
+  await expect(page.locator('#video-recording-state')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__record.started)).toBe(1);
+  await expect(page.locator('#stop-recording')).toBeDisabled();
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '0');
+  const before = await page.evaluate(() => ({ ...window.__record }));
+  await page.locator('#teleprompter-script').click();
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '1');
+  await expect(page.locator('.script-line-current')).toHaveText('I’m recording this sample');
+  await page.locator('#teleprompter-script').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '2');
+  await page.keyboard.press(' ');
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '3');
+  await page.locator('#teleprompter-script').click();
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '4');
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('aria-disabled', 'true');
+  await page.locator('#teleprompter-script').click({ force: true });
+  await page.locator('#teleprompter-script').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '4');
+  await expect(page.locator('.script-line-current')).toHaveText('and steady volume.');
+  await expect(page.locator('#stop-recording')).toBeDisabled();
+  await expect(page.locator('#pause-script')).toHaveText('Pause script');
+  await expect(page.locator('#pause-script')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#video-recording-state')).toBeVisible();
+  const jumped = await page.evaluate(() => ({ ...window.__record }));
+  expect(jumped.started).toBe(before.started);
+  expect(jumped.stopped).toBe(0);
+  expect(jumped.trackStopped).not.toBe(true);
+  await page.clock.fastForward(2_200);
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '4');
+  await expect(page.locator('#stop-recording')).toBeDisabled();
+  await page.clock.fastForward(3_200);
+  await expect(page.locator('#stop-recording')).toBeEnabled();
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '4');
+  await expect(page.locator('#recording-time')).toHaveText(/Recording 0:0[5-9]/);
+  await page.getByRole('button', { name: 'Pause script' }).click();
+  await expect(page.getByRole('button', { name: 'Resume script' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#teleprompter-script')).toHaveAttribute('data-line', '4');
+  const paused = await page.evaluate(() => ({ ...window.__record }));
+  expect(paused.stopped).toBe(0);
+});
+
 test('during recording the current script line and Stop stay inside the dialog', async ({ page }) => {
   test.setTimeout(360_000);
   await page.clock.install();
@@ -1098,7 +1150,10 @@ test('during recording the current script line and Stop stay inside the dialog',
     await expect(page.locator('#stop-recording')).toBeVisible();
     const label = `${scene.viewport.width}x${scene.viewport.height} ${scene.camera.width}x${scene.camera.height}`;
     for (let index = 0; index < 5; index += 1) {
-      if (index) await page.clock.fastForward(4_000);
+      if (index) {
+        const ms = scriptLineDurationSeconds(ENROLLMENT_SCRIPT_LINES[index - 1]) * 1000;
+        await page.clock.fastForward(Math.ceil((ms + 20) / 200) * 200);
+      }
       const frame = await recordingFrame(page);
       const lineLabel = `${label} line ${index + 1} ${frame.text}`;
       expect(frame.scroll, lineLabel).toBe(0);

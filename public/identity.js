@@ -26,6 +26,11 @@ import {
   validateVideoFile,
   VIDEO_TYPES,
 } from './identity-capture.js';
+import {
+  ENROLLMENT_SCRIPT_LINES,
+  nextScriptLineIndex,
+  scriptLineIndexAt,
+} from './script-pace.js';
 
 const DEFAULT_VIDEO_LIMITS = Object.freeze({
   maximumSizeInBytes: 100 * 1024 * 1024,
@@ -2130,17 +2135,12 @@ function chooseRecorderMimeType() {
   return preferredRecorderMimeType(type => Boolean(MediaRecorder.isTypeSupported?.(type)));
 }
 
-const SCRIPT_LINES = Object.freeze([
-  'Welcome to my Video OS.',
-  'I’m recording this sample',
-  'in my natural speaking voice,',
-  'with clear pacing',
-  'and steady volume.',
-]);
+const SCRIPT_LINES = ENROLLMENT_SCRIPT_LINES;
 
 function resetTeleprompter() {
   state.scriptPaused = false;
   state.scriptElapsed = 0;
+  state.scriptCursor = { line: 0, elapsed: 0 };
   const button = $('#pause-script');
   if (button) {
     button.textContent = 'Pause script';
@@ -2174,20 +2174,27 @@ function revealCurrentScriptLine(script, line) {
   if (line.getBoundingClientRect().top < panelBox.top) script.scrollTop -= 1;
 }
 
-function renderTeleprompter(elapsedSeconds = state.scriptElapsed || 0) {
+function scriptLineAtElapsed(elapsedSeconds) {
+  const cursor = state.scriptCursor || { line: 0, elapsed: 0 };
+  const into = Math.max(0, Number(elapsedSeconds) - Number(cursor.elapsed || 0));
+  const local = scriptLineIndexAt(into, SCRIPT_LINES.slice(cursor.line || 0));
+  return Math.min(SCRIPT_LINES.length - 1, (cursor.line || 0) + local);
+}
+
+function paintScriptLine(index) {
   const script = $('#teleprompter-script');
-  if (!script || state.scriptPaused) return;
-  state.scriptElapsed = Number(elapsedSeconds) || 0;
-  const start = Math.min(SCRIPT_LINES.length - 1, Math.max(0, Math.floor(state.scriptElapsed / 4)));
+  if (!script) return;
+  const start = Math.min(SCRIPT_LINES.length - 1, Math.max(0, index));
   const reduced = getComputedStyle(script).transitionDuration === '0s';
   script.dataset.motion = reduced ? 'instant' : 'step';
+  script.setAttribute('aria-disabled', String(start >= SCRIPT_LINES.length - 1));
   if (script.dataset.line !== String(start) || script.childElementCount !== SCRIPT_LINES.length) {
     script.dataset.line = String(start);
     if (script.childElementCount !== SCRIPT_LINES.length) {
-      script.replaceChildren(...SCRIPT_LINES.map((text, index) => {
+      script.replaceChildren(...SCRIPT_LINES.map((text, lineIndex) => {
         const row = document.createElement('span');
         row.className = 'script-line';
-        row.dataset.index = String(index);
+        row.dataset.index = String(lineIndex);
         row.textContent = text;
         return row;
       }));
@@ -2203,6 +2210,33 @@ function renderTeleprompter(elapsedSeconds = state.scriptElapsed || 0) {
   }
   const current = script.querySelector('.script-line-current');
   if (current) revealCurrentScriptLine(script, current);
+}
+
+function renderTeleprompter(elapsedSeconds = state.scriptElapsed || 0) {
+  const script = $('#teleprompter-script');
+  if (!script || state.scriptPaused) return;
+  state.scriptElapsed = Number(elapsedSeconds) || 0;
+  paintScriptLine(scriptLineAtElapsed(state.scriptElapsed));
+}
+
+function jumpScriptLine(event) {
+  if (event?.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+  if (event?.type === 'keydown') event.preventDefault();
+  if (event?.target?.closest?.('#pause-script')) return;
+  const band = $('#teleprompter');
+  if (!band || band.hidden) return;
+  const recording = state.recorder;
+  if (!recording || recording.mediaRecorder?.state === 'inactive') return;
+  const elapsed = recordingElapsedSeconds(recording);
+  const shown = Number($('#teleprompter-script')?.dataset.line);
+  const current = Number.isInteger(shown) && shown >= 0 ? shown : scriptLineAtElapsed(elapsed);
+  const next = nextScriptLineIndex(current, SCRIPT_LINES.length);
+  if (next === current) return;
+  state.scriptCursor = { line: next, elapsed };
+  const paused = state.scriptPaused;
+  state.scriptPaused = false;
+  renderTeleprompter(elapsed);
+  state.scriptPaused = paused;
 }
 
 function toggleScriptPause() {
@@ -2894,6 +2928,8 @@ for (const input of consentInputs()) input.addEventListener('change', () => {
 });
 $('#record-button').addEventListener('click', startRecording);
 $('#pause-script').addEventListener('click', toggleScriptPause);
+$('#teleprompter').addEventListener('click', jumpScriptLine);
+$('#teleprompter-script').addEventListener('keydown', jumpScriptLine);
 window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change', () => renderTeleprompter());
 $('#stop-recording').addEventListener('click', stopRecording);
 $('#retry-load').addEventListener('click', () => { notice(''); void init(); });
