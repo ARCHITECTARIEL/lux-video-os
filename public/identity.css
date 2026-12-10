@@ -615,9 +615,9 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   box-sizing: border-box;
   /* Tall enough for hair and chin at arm's length, and still an oval when the
      camera frame is landscape. The width cap keeps the border inside the stage. */
-  width: min(calc(92cqh * 0.66), 96cqw);
+  width: min(calc(96cqh * 3 / 4), 96cqw);
   height: auto;
-  aspect-ratio: 0.66;
+  aspect-ratio: 3 / 4;
   border: 2px solid rgba(255, 255, 255, .92);
   border-radius: 50%;
   pointer-events: none;
@@ -628,51 +628,78 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   position: relative;
   z-index: 1;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
-  margin: 12px 0 0;
-  padding: 12px 14px;
-  overflow: visible;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
   color: var(--text);
 }
 #teleprompter-script {
+  flex: 1;
   min-width: 0;
-  max-height: min(11.5rem, 30dvh);
+  max-height: 4.05em;
   margin: 0;
   overflow: auto;
   color: var(--text);
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 650;
-  line-height: 1.45;
+  line-height: 1.35;
   text-shadow: none;
   transition: background-color 180ms linear;
 }
 .script-line {
   display: block;
-  padding: 1px 4px;
+  padding: 0 4px;
   border-radius: 4px;
 }
 .script-line-current {
-  background: var(--primary-soft);
-  color: var(--text);
+  background: #12315c;
+  color: #fff;
 }
 .script-pause {
+  flex: 0 0 auto;
   align-self: flex-start;
   min-width: 44px;
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-strong);
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 2px solid #111827;
   border-radius: 8px;
-  background: var(--surface-muted);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
+}
+[data-panel="2"][data-capturing] .video-capture[data-script-layout="beside"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  align-items: start;
+  gap: 8px;
+}
+[data-panel="2"][data-capturing] .video-capture[data-script-layout="beside"] .video-stage {
+  grid-column: 1;
+  grid-row: 1;
+  margin-inline: 0;
+}
+[data-panel="2"][data-capturing] .video-capture[data-script-layout="beside"] .teleprompter {
+  grid-column: 2;
+  grid-row: 1;
+  flex-direction: column;
+  width: auto;
+  margin: 0;
+}
+[data-panel="2"][data-capturing] .video-capture[data-script-layout="beside"] .recording-state {
+  grid-column: 1;
+  grid-row: 2;
+  position: relative;
+  z-index: 5;
+  margin: 0;
 }
 .stop-hint { margin: 0; color: var(--text); font-size: 14px; font-weight: 650; }
 .video-check-status { margin: 12px 0 0; color: var(--text); font-size: 15px; font-weight: 650; }
@@ -968,6 +995,8 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
     --focus: 0 0 0 3px rgba(36, 88, 211, .45);
   }
   .button.primary { color: #fff; }
+  .script-line-current { background: #d7e6ff; color: #0e141d; }
+  .script-pause { border-color: #f3f6fb; }
   .button.danger { background: transparent; }
   .dropzone, .voice-actions { background: var(--surface-muted); }
   .permission-explainer, .provider-exposure-disclosure, .provider-reconsent-note { border-color: #2d4578; }

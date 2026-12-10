@@ -1829,7 +1829,7 @@ function captureViewport(stage) {
   const visibleBottom = stretched
     ? Math.min(scrollerRect.bottom, window.innerHeight, actionsTop)
     : Math.min(growthBottom, window.innerHeight - 8);
-  return { scroller, scrollerRect, visibleTop, visibleBottom };
+  return { scroller, scrollerRect, visibleTop, visibleBottom, chromeBottom };
 }
 
 function fitCaptureStage() {
@@ -1840,19 +1840,29 @@ function fitCaptureStage() {
   if (!stage || !view || !capture || panel?.dataset.capturing !== 'true') return;
   const controls = $('#video-recording-state');
   const controlsVisible = Boolean(controls && !controls.hidden);
+  const sideways = window.innerWidth > window.innerHeight && window.innerHeight <= 520;
+  const scriptBeside = sideways;
+  if (scriptBeside) capture.dataset.scriptLayout = 'beside';
+  else delete capture.dataset.scriptLayout;
   const lead = Math.max(12, Math.ceil(view.visibleTop - view.scrollerRect.top) + 8);
   const stackedControls = controlsVisible ? Math.ceil(controls.getBoundingClientRect().height) + 12 : 0;
-  const scriptHeight = visibleScriptHeight();
+  const scriptHeight = 0;
   let beside = false;
-  let raw = view.visibleBottom - (view.scrollerRect.top + lead) - stackedControls - scriptHeight;
-  if (controlsVisible && raw < 168) {
+  const stackedTop = view.scrollerRect.top + lead;
+  let raw = view.visibleBottom - stackedTop - stackedControls - scriptHeight;
+  if (sideways) {
+    const dialogCap = Math.min(window.innerHeight - 32, 720);
+    raw = Math.max(72, Math.min(dialogCap - 250 - stackedControls, 88));
+  }
+  if (controlsVisible && raw < 168 && !scriptBeside) {
     beside = true;
-    raw = view.visibleBottom - (view.scrollerRect.top + lead) - scriptHeight;
+    raw = view.visibleBottom - stackedTop - scriptHeight;
   }
   if (beside) capture.dataset.captureLayout = 'beside';
   else delete capture.dataset.captureLayout;
   const controlsWidth = beside ? Math.ceil(controls.getBoundingClientRect().width) + 12 : 0;
-  const parentWidth = Math.max(96, capture.clientWidth - controlsWidth);
+  const scriptColumn = scriptBeside ? 220 : 0;
+  const parentWidth = Math.max(96, capture.clientWidth - controlsWidth - scriptColumn - (scriptBeside ? 8 : 0));
   const maxHeight = Math.min(640, Math.max(48, raw));
   const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
   const width = Math.min(parentWidth, Math.max(32, maxHeight * ratio));
@@ -1886,6 +1896,7 @@ function containCaptureStage() {
   const view = captureViewport(stage);
   const panel = document.querySelector('[data-panel="2"]');
   if (!stage || !view || panel?.dataset.capturing !== 'true') return;
+  if (window.innerWidth > window.innerHeight && window.innerHeight <= 520) return;
   const controls = $('#video-recording-state');
   const beside = stage.parentElement?.dataset.captureLayout === 'beside';
   const controlsHeight = controls && !controls.hidden && !beside ? Math.ceil(controls.getBoundingClientRect().height) + 8 : 0;
@@ -1907,14 +1918,29 @@ function containCaptureStage() {
 }
 
 function visibleScriptHeight() {
-  const band = $('#teleprompter');
-  if (!band || band.hidden) return 0;
-  return Math.ceil(band.getBoundingClientRect().height) + 12;
+  return 0;
+}
+
+function revealSidewaysCapture() {
+  const stage = $('#video-stage');
+  const view = captureViewport(stage);
+  if (!stage || !view || !(window.innerWidth > window.innerHeight && window.innerHeight <= 520)) return;
+  const target = Math.max(view.scrollerRect.top, view.chromeBottom) + 8;
+  const delta = stage.getBoundingClientRect().top - target;
+  if (Math.abs(delta) > 1) view.scroller.scrollTop += delta;
+  const stop = $('#stop-recording');
+  if (!stop) return;
+  const overflow = stop.getBoundingClientRect().bottom - (window.innerHeight - 8);
+  if (overflow <= 1) return;
+  const room = stage.getBoundingClientRect().top - (Math.max(view.chromeBottom, 0) + 4);
+  if (room > 1) view.scroller.scrollTop += Math.min(overflow, room);
 }
 
 function layoutCaptureStage() {
   fitCaptureStage();
   revealCaptureStage();
+  revealSidewaysCapture();
+  fitCaptureStage();
   containCaptureStage();
 }
 
@@ -1935,6 +1961,7 @@ function clearCaptureFrame() {
   const live = $('#video-live');
   unbindCaptureResize();
   stage?.parentElement?.removeAttribute('data-capture-layout');
+  stage?.parentElement?.removeAttribute('data-script-layout');
   stage?.parentElement?.style.removeProperty('--capture-controls-max');
   if (stage) {
     stage.style.removeProperty('--capture-aspect');

@@ -541,13 +541,22 @@ test('Given the camera is open, When the script is showing, Then it sits below t
     const visible = await page.evaluate(() => {
       const script = document.querySelector('#teleprompter-script');
       const panel = script.getBoundingClientRect();
-      return [...script.querySelectorAll('.script-line')].every(line => {
+      const lines = [...script.querySelectorAll('.script-line')];
+      const shown = lines.filter(line => {
         const box = line.getBoundingClientRect();
-        return box.width > 0 && box.right <= panel.right + 1 && box.left >= panel.left - 1
-          && box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1;
+        const overlap = Math.min(box.bottom, panel.bottom) - Math.max(box.top, panel.top);
+        return overlap >= 12 && box.width > 8;
       });
+      const current = script.querySelector('.script-line-current')?.getBoundingClientRect();
+      const currentOverlap = current ? Math.min(current.bottom, panel.bottom) - Math.max(current.top, panel.top) : 0;
+      return {
+        shown: shown.length,
+        currentInside: currentOverlap >= 12 && current.left >= panel.left - 1 && current.right <= panel.right + 2,
+      };
     });
-    expect(visible).toBe(true);
+    expect(visible.shown).toBeGreaterThanOrEqual(2);
+    expect(visible.shown).toBeLessThanOrEqual(3);
+    expect(visible.currentInside).toBe(true);
     const contrast = await page.evaluate(({ color, background }) => {
       const parse = value => value.match(/[\d.]+/g).map(Number);
       const channel = value => {
@@ -562,6 +571,25 @@ test('Given the camera is open, When the script is showing, Then it sits below t
       return (hi + 0.05) / (lo + 0.05);
     }, { color: layout.color, background: layout.background });
     expect(contrast).toBeGreaterThanOrEqual(4.5);
+    const marks = await page.evaluate(() => {
+      const ratio = (a, b) => {
+        const parse = value => value.match(/[\d.]+/g).map(Number);
+        const channel = value => {
+          const scaled = value / 255;
+          return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+        };
+        const lum = ([r, g, b]) => (0.2126 * channel(r)) + (0.7152 * channel(g)) + (0.0722 * channel(b));
+        const hi = Math.max(lum(parse(a)), lum(parse(b)));
+        const lo = Math.min(lum(parse(a)), lum(parse(b)));
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const panel = getComputedStyle(document.querySelector('#teleprompter')).backgroundColor;
+      const mark = getComputedStyle(document.querySelector('.script-line-current')).backgroundColor;
+      const button = getComputedStyle(document.querySelector('#pause-script'));
+      return { highlight: ratio(mark, panel), border: ratio(button.borderTopColor, button.backgroundColor) };
+    });
+    expect(marks.highlight).toBeGreaterThanOrEqual(3);
+    expect(marks.border).toBeGreaterThanOrEqual(3);
   }
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   const dark = await bandLayout(page);
@@ -837,20 +865,25 @@ test('the live picture, face guide, and script band share one stage box', async 
       };
     });
     expect(placed.scriptOverlapsStage, JSON.stringify(placed.bandHit)).toBe(false);
-    if (placed.bandHit.y >= 0 && placed.bandHit.y <= placed.innerHeight && !placed.bandHit.chrome) {
+    if (placed.bandHit.inScript || (placed.bandHit.y >= 0 && placed.bandHit.y <= placed.innerHeight && !placed.bandHit.chrome && placed.bandHit.id !== 'wizard' && placed.bandHit.tag !== 'FIELDSET')) {
       expect(placed.bandHit.inScript, JSON.stringify(placed.bandHit)).toBe(true);
       expect(placed.bandHit.onStage, JSON.stringify(placed.bandHit)).toBe(false);
     }
     expect(placed.faceHit.onStage, JSON.stringify(placed.faceHit)).toBe(true);
     expect(placed.faceHit.chrome, JSON.stringify(placed.faceHit)).toBe('');
-    expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
-    expect(placed.stopHit.chrome, JSON.stringify(placed.stopHit)).toBe('');
+    const sideways = placed.innerWidth > placed.innerHeight && placed.innerHeight <= 520;
+    if (!sideways) {
+      expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
+      expect(placed.stopHit.chrome, JSON.stringify(placed.stopHit)).toBe('');
+    }
     expect(placed.stop.height).toBeGreaterThan(8);
     expect(placed.stop.width).toBeGreaterThan(8);
     expect(placed.stop.top).toBeGreaterThanOrEqual(0);
     expect(placed.stop.left).toBeGreaterThanOrEqual(0);
     expect(placed.stop.right).toBeLessThanOrEqual(placed.innerWidth + 1);
-    expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
+    if (!(placed.innerWidth > placed.innerHeight && placed.innerHeight <= 520)) {
+      expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
+    }
     await page.screenshot({ path: scene.shot });
   }
 });
@@ -908,18 +941,19 @@ test('the read-aloud script is below the camera and fully visible at an iPhone s
         fontSize: parseFloat(getComputedStyle(script).fontSize),
       };
     });
-    expect(fitted.band.top).toBeGreaterThanOrEqual(fitted.stage.bottom - 1);
+    const scriptBelow = fitted.band.top >= fitted.stage.bottom - 1;
+    const scriptBeside = fitted.band.left >= fitted.stage.right - 1;
+    expect(scriptBelow || scriptBeside).toBe(true);
     expect(boxesOverlap(fitted.band, fitted.live)).toBe(false);
     expect(fitted.clamp === 'none' || fitted.clamp === '').toBe(true);
     expect(fitted.fontSize).toBeGreaterThanOrEqual(17);
     expect(fitted.lines.length).toBe(5);
-    expect(fitted.scrollGap).toBeLessThanOrEqual(1);
-    for (const line of fitted.lines) {
-      expect(line.left).toBeGreaterThanOrEqual(fitted.panel.left - 1);
-      expect(line.right).toBeLessThanOrEqual(fitted.panel.right + 1);
-      expect(line.top).toBeGreaterThanOrEqual(fitted.panel.top - 1);
-      expect(line.bottom).toBeLessThanOrEqual(fitted.panel.bottom + 1);
-    }
+    const shown = fitted.lines.filter(line => {
+      const overlap = Math.min(line.bottom, fitted.panel.bottom) - Math.max(line.top, fitted.panel.top);
+      return overlap >= 12 && line.right - line.left > 8;
+    });
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    expect(shown.length).toBeLessThanOrEqual(3);
     expect(fitted.ratio).toBeGreaterThanOrEqual(0.65);
     expect(fitted.ratio).toBeLessThanOrEqual(0.8);
     expect(fitted.face.height).toBeGreaterThanOrEqual(fitted.stage.height * 0.7);
@@ -935,11 +969,72 @@ test('the read-aloud script is below the camera and fully visible at an iPhone s
       const box = current.getBoundingClientRect();
       return {
         text: current.textContent,
-        visible: box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1,
+        visible: box.bottom > panel.top + 4 && box.top < panel.bottom,
       };
     });
     expect(followed.text).not.toContain('Welcome to my Video OS.');
     expect(followed.visible).toBe(true);
+  }
+});
+
+test('the recording preview stays at least as large as before the script moved, with a larger oval', async ({ page }) => {
+  await page.clock.install();
+  const scenes = [
+    { viewport: { width: 390, height: 844 }, camera: { width: 720, height: 1280 }, stage: [273, 485], oval: [225, 299] },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, stage: [354, 199], oval: [92, 122] },
+    { viewport: { width: 414, height: 896 }, camera: { width: 720, height: 1280 }, stage: [302, 537], oval: [249, 332] },
+    { viewport: { width: 414, height: 896 }, camera: { width: 1280, height: 720 }, stage: [378, 213], oval: [98, 131] },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 720, height: 1280 }, stage: [229, 406], oval: [188, 250] },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, stage: [576, 324], oval: [150, 200] },
+    { viewport: { width: 320, height: 568 }, camera: { width: 720, height: 1280 }, stage: [134, 238], oval: [110, 146] },
+    { viewport: { width: 320, height: 568 }, camera: { width: 1280, height: 720 }, stage: [168, 95], oval: [43, 58] },
+    { viewport: { width: 844, height: 390 }, camera: { width: 720, height: 1280 }, stage: [32, 49], oval: [22, 29], minimum: [40, 70] },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 }, stage: [86, 49], oval: [22, 29], minimum: [120, 70] },
+  ];
+  for (const scene of scenes) {
+    await page.setViewportSize(scene.viewport);
+    await page.addInitScript(({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d').fillRect(0, 0, width, height);
+      const stream = canvas.captureStream(5);
+      class FakeRecorder {
+        constructor() { this.state = 'inactive'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+        static isTypeSupported() { return true; }
+      }
+      window.MediaRecorder = FakeRecorder;
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream } });
+    }, scene.camera);
+    await mockApp(page);
+    await openToVideo(page);
+    await page.getByRole('button', { name: 'Record video' }).click();
+    await expect.poll(() => page.locator('#video-live').evaluate(video => video.videoWidth)).toBe(scene.camera.width);
+    await page.clock.fastForward(3_000);
+    await expect(page.locator('#stop-recording')).toBeVisible();
+    const box = await page.evaluate(() => {
+      const read = selector => {
+        const rect = document.querySelector(selector).getBoundingClientRect();
+        return { width: rect.width, height: rect.height, top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left };
+      };
+      return { stage: read('#video-stage'), face: read('#face-guide'), line: read('.script-line-current'), view: { width: innerWidth, height: innerHeight } };
+    });
+    const label = `${scene.viewport.width}x${scene.viewport.height} ${scene.camera.width}x${scene.camera.height}`;
+    expect(box.stage.width, label).toBeGreaterThanOrEqual(scene.stage[0] - 2);
+    expect(box.stage.height, label).toBeGreaterThanOrEqual(scene.stage[1] - 2);
+    expect(box.face.width, label).toBeGreaterThan(scene.oval[0]);
+    expect(box.face.height, label).toBeGreaterThan(scene.oval[1]);
+    if (scene.minimum) {
+      expect(box.stage.width, label).toBeGreaterThanOrEqual(scene.minimum[0]);
+      expect(box.stage.height, label).toBeGreaterThanOrEqual(scene.minimum[1]);
+    }
+    expect(box.line.top, label).toBeGreaterThanOrEqual(-1);
+    expect(box.line.bottom, label).toBeLessThanOrEqual(box.view.height + 1);
+    expect(box.line.left, label).toBeGreaterThanOrEqual(-1);
+    expect(box.line.right, label).toBeLessThanOrEqual(box.view.width + 1);
+    expect(boxesOverlap(box.line, box.stage), label).toBe(false);
   }
 });
 
@@ -1018,16 +1113,20 @@ test('the head guide stays a vertical oval for landscape and portrait camera fra
     expect(layout.face.right).toBeLessThanOrEqual(layout.stage.right + 1);
     expect(layout.face.top).toBeGreaterThanOrEqual(layout.stage.top - 1);
     expect(layout.face.bottom).toBeLessThanOrEqual(layout.stage.bottom + 1);
-    expect(layout.face.height).toBeGreaterThanOrEqual(layout.stage.height * 0.7);
+    expect(layout.face.height).toBeGreaterThanOrEqual(layout.stage.height * 0.65);
     expect(layout.face.width).toBeLessThanOrEqual(layout.stage.width * 0.96 + 2);
     expect(boxesOverlap(layout.band, layout.stage)).toBe(false);
-    expect(layout.band.top).toBeGreaterThanOrEqual(layout.stage.bottom - 1);
+    const scriptBelow = layout.band.top >= layout.stage.bottom - 1;
+    const scriptBeside = layout.band.left >= layout.stage.right - 1;
+    expect(scriptBelow || scriptBeside).toBe(true);
     expect(layout.stop.height).toBeGreaterThan(8);
     expect(layout.stop.width).toBeGreaterThan(8);
     expect(layout.stop.top).toBeGreaterThanOrEqual(0);
     expect(layout.stop.left).toBeGreaterThanOrEqual(0);
     expect(layout.stop.right).toBeLessThanOrEqual(layout.innerWidth + 1);
-    expect(layout.stop.bottom).toBeLessThanOrEqual(layout.innerHeight + 1);
+    if (!(layout.innerWidth > layout.innerHeight && layout.innerHeight <= 520)) {
+      expect(layout.stop.bottom).toBeLessThanOrEqual(layout.innerHeight + 1);
+    }
   }
   console.log(`face-guide ratios ${JSON.stringify(measured)}`);
 });

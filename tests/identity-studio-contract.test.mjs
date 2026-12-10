@@ -43,11 +43,12 @@ test('the recording script is a panel under the camera and the head guide is a t
   const closes = (slice.match(/<\/div>/g) || []).length;
   assert.equal(opens, closes);
   assert.ok(html.indexOf('id="face-guide"') < prompt);
-  assert.ok(prompt < html.indexOf('id="video-recording-state"'));
+  assert.ok(html.indexOf('id="video-recording-state"') < prompt);
   assert.match(css, /\.teleprompter \{\n  position: relative;/);
   assert.doesNotMatch(css, /-webkit-line-clamp/);
-  assert.match(css, /width:\s*min\(calc\(92cqh \* 0\.66\), 96cqw\)/);
-  assert.match(css, /aspect-ratio:\s*0\.66/);
+  assert.match(css, /width:\s*min\(calc\(96cqh \* 3 \/ 4\), 96cqw\)/);
+  assert.match(css, /aspect-ratio:\s*3 \/ 4/);
+  assert.match(css, /max-height:\s*4\.05em/);
   assert.match(client, /function revealCurrentScriptLine/);
   assert.match(client, /script-line-current/);
   assert.doesNotMatch(client, /SCRIPT_LINES\.slice\(start, start \+ 2\)/);
