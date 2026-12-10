@@ -188,11 +188,15 @@
               <video id="video-preview" controls playsinline preload="metadata" aria-label="Selected enrollment video preview" hidden></video>
               <div id="video-placeholder" class="video-placeholder"><span aria-hidden="true">L</span><strong>Record or choose your phone video</strong><small>MP4, MOV, or WebM &middot; 5-60 seconds &middot; up to 100 MiB</small></div>
               <div id="face-guide" class="face-guide" hidden aria-hidden="true"></div>
-              <div id="teleprompter" class="teleprompter" hidden>
-                <p id="teleprompter-script" aria-live="polite">Welcome to my Video OS.
-I’m recording this sample</p>
-                <button id="pause-script" class="script-pause" type="button" aria-pressed="false">Pause script</button>
-              </div>
+            </div>
+            <div id="teleprompter" class="teleprompter" hidden>
+              <div id="teleprompter-script">Welcome to my Video OS.
+I’m recording this sample
+in my natural speaking voice,
+with clear pacing
+and steady volume.</div>
+              <p id="teleprompter-live" class="visually-hidden" aria-live="polite"></p>
+              <button id="pause-script" class="script-pause" type="button" aria-pressed="false">Pause script</button>
             </div>
             <div id="video-recording-state" class="recording-state" hidden>
               <span class="record-dot" aria-hidden="true"></span>

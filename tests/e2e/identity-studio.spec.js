@@ -483,21 +483,20 @@ async function bandLayout(page) {
       background: bandStyle.backgroundColor,
       backgroundImage: bandStyle.backgroundImage,
       textShadow: scriptStyle.textShadow,
-      backdrop: bandStyle.backdropFilter || bandStyle.webkitBackdropFilter,
       position: bandStyle.position,
       transition: scriptStyle.transitionDuration,
       motion: script.dataset.motion,
       text: script.textContent,
+      lineClamp: scriptStyle.webkitLineClamp,
+      fontSize: parseFloat(scriptStyle.fontSize),
+      line: script.dataset.line,
+      current: script.querySelector('.script-line-current')?.textContent || '',
+      insideStage: Boolean(document.querySelector('#video-stage')?.contains(document.querySelector('#teleprompter'))),
     };
   });
 }
 
-function gradientStops(backgroundImage) {
-  const stops = [...backgroundImage.matchAll(/rgba?\(([^)]+)\)/g)].map(match => match[1].split(',').map(part => Number(part.trim())));
-  return stops.filter(stop => stop.length >= 3 && stop.every(Number.isFinite));
-}
-
-test('Given the camera is open, When the script band is showing, Then it stays inside the stage and off the face', async ({ page }) => {
+test('Given the camera is open, When the script is showing, Then it sits below the video and stays readable', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install();
   await installRecorder(page, { infiniteDuration: true });
@@ -516,8 +515,12 @@ test('Given the camera is open, When the script band is showing, Then it stays i
   const timer = await page.locator('#recording-time').textContent();
   expect(stepped.transition === '0s' || stepped.transition.startsWith('0s')).toBe(true);
   expect(stepped.motion).toBe('instant');
+  expect(stepped.text).toContain('Welcome to my Video OS.');
   expect(stepped.text).toContain('natural speaking voice');
-  expect(stepped.text).not.toBe(before);
+  expect(stepped.text).toContain('steady volume');
+  expect(stepped.current).not.toContain('Welcome to my Video OS.');
+  expect(stepped.line).not.toBe('0');
+  expect(before).toContain('Welcome to my Video OS.');
   for (const viewport of [
     { width: 390, height: 844 },
     { width: 375, height: 667 },
@@ -525,27 +528,27 @@ test('Given the camera is open, When the script band is showing, Then it stays i
   ]) {
     await page.setViewportSize(viewport);
     const layout = await bandLayout(page);
-    expect(layout.position).toBe('absolute');
-    expect(layout.band.top).toBeGreaterThanOrEqual(layout.stage.top - 1);
-    expect(layout.band.left).toBeGreaterThanOrEqual(layout.stage.left - 1);
-    expect(layout.band.right).toBeLessThanOrEqual(layout.stage.right + 1);
-    expect(layout.band.bottom).toBeLessThanOrEqual(layout.stage.top + (layout.stage.height * 0.13) + 2);
-    expect(layout.band.bottom).toBeLessThanOrEqual(layout.face.top + 0.5);
+    expect(layout.insideStage).toBe(false);
+    expect(layout.position).not.toBe('absolute');
+    expect(layout.band.top).toBeGreaterThanOrEqual(layout.stage.bottom - 1);
+    expect(boxesOverlap(layout.band, layout.stage)).toBe(false);
     expect(boxesOverlap(layout.band, layout.face)).toBe(false);
     expect(boxesOverlap(layout.band, layout.stop)).toBe(false);
-    const scrim = gradientStops(layout.backgroundImage);
-    expect(layout.backgroundImage).toMatch(/linear-gradient/i);
-    expect(layout.background).not.toMatch(/rgba?\(\s*8\s*,\s*12\s*,\s*20/i);
-    expect(layout.backgroundImage).not.toMatch(/rgba?\(\s*8\s*,\s*12\s*,\s*20/i);
-    const solidAlpha = layout.background.match(/[\d.]+/g)?.map(Number).at(-1);
-    expect(solidAlpha === undefined ? 0 : solidAlpha).toBeLessThan(0.2);
-    expect(scrim.length).toBeGreaterThanOrEqual(2);
-    expect(scrim[0][3] ?? 1).toBeGreaterThan(0.4);
-    expect(scrim[0][3] ?? 1).toBeLessThan(0.7);
-    expect(scrim.at(-1)[3] ?? 1).toBeLessThan(0.05);
-    expect(layout.textShadow).not.toBe('none');
-    expect(layout.backdrop).toMatch(/blur/i);
-    const contrast = await page.evaluate(({ color, stop }) => {
+    expect(layout.lineClamp === 'none' || layout.lineClamp === '').toBe(true);
+    expect(layout.fontSize).toBeGreaterThanOrEqual(17);
+    expect(layout.textShadow).toBe('none');
+    expect(layout.backgroundImage === 'none' || layout.backgroundImage === '').toBe(true);
+    const visible = await page.evaluate(() => {
+      const script = document.querySelector('#teleprompter-script');
+      const panel = script.getBoundingClientRect();
+      return [...script.querySelectorAll('.script-line')].every(line => {
+        const box = line.getBoundingClientRect();
+        return box.width > 0 && box.right <= panel.right + 1 && box.left >= panel.left - 1
+          && box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1;
+      });
+    });
+    expect(visible).toBe(true);
+    const contrast = await page.evaluate(({ color, background }) => {
       const parse = value => value.match(/[\d.]+/g).map(Number);
       const channel = value => {
         const scaled = value / 255;
@@ -553,42 +556,29 @@ test('Given the camera is open, When the script band is showing, Then it stays i
       };
       const lum = ([r, g, b]) => (0.2126 * channel(r)) + (0.7152 * channel(g)) + (0.0722 * channel(b));
       const ink = parse(color);
-      const alpha = stop[3] === undefined ? 1 : stop[3];
-      const over = light => stop.slice(0, 3).map((part, index) => (part * alpha) + (light[index] * (1 - alpha)));
-      const ratio = backgroundColor => {
-        const hi = Math.max(lum(ink), lum(backgroundColor));
-        const lo = Math.min(lum(ink), lum(backgroundColor));
-        return (hi + 0.05) / (lo + 0.05);
-      };
-      return Math.min(ratio(over([255, 255, 255])), ratio(over([0, 0, 0])));
-    }, { color: layout.color, stop: scrim[0] });
+      const paper = parse(background);
+      const hi = Math.max(lum(ink), lum(paper));
+      const lo = Math.min(lum(ink), lum(paper));
+      return (hi + 0.05) / (lo + 0.05);
+    }, { color: layout.color, background: layout.background });
     expect(contrast).toBeGreaterThanOrEqual(4.5);
   }
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   const dark = await bandLayout(page);
-  const darkStops = gradientStops(dark.backgroundImage);
-  expect(dark.color).toBe('rgb(255, 255, 255)');
-  expect(darkStops.at(-1)[3] ?? 1).toBeLessThan(0.05);
-  expect(dark.band.bottom).toBeLessThanOrEqual(dark.face.top + 0.5);
-  const safeArea = await page.evaluate(() => {
-    const found = [];
-    const visit = rules => {
-      for (const rule of rules) {
-        if (rule.selectorText?.split(',').map(part => part.trim()).includes('.teleprompter')) {
-          found.push({ media: rule.parentRule?.conditionText || '', padding: rule.style.padding, paddingTop: rule.style.paddingTop });
-        }
-        if (rule.cssRules) visit([...rule.cssRules]);
-      }
+  expect(dark.color).not.toBe('rgb(255, 255, 255)');
+  expect(dark.band.top).toBeGreaterThanOrEqual(dark.stage.bottom - 1);
+  const darkContrast = await page.evaluate(({ color, background }) => {
+    const parse = value => value.match(/[\d.]+/g).map(Number);
+    const channel = value => {
+      const scaled = value / 255;
+      return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
     };
-    for (const sheet of document.styleSheets) {
-      try { visit([...sheet.cssRules]); } catch { /* a cross-origin sheet has no readable rules */ }
-    }
-    return found;
-  });
-  const baseBand = safeArea.find(rule => rule.padding && !rule.media.includes('719'));
-  const bleedBand = safeArea.find(rule => rule.media.includes('719') && rule.paddingTop.includes('safe-area-inset-top'));
-  expect(baseBand?.padding || '').not.toContain('safe-area');
-  expect(bleedBand?.paddingTop || '').toContain('safe-area-inset-top');
+    const lum = ([r, g, b]) => (0.2126 * channel(r)) + (0.7152 * channel(g)) + (0.0722 * channel(b));
+    const hi = Math.max(lum(parse(color)), lum(parse(background)));
+    const lo = Math.min(lum(parse(color)), lum(parse(background)));
+    return (hi + 0.05) / (lo + 0.05);
+  }, { color: dark.color, background: dark.background });
+  expect(darkContrast).toBeGreaterThanOrEqual(4.5);
   await page.getByRole('button', { name: 'Stop' }).click();
   await page.clock.fastForward(80);
   await expect(page.locator('#teleprompter')).toBeHidden();
@@ -617,6 +607,7 @@ async function expectFreshTeleprompter(page) {
     return {
       text: script.textContent,
       line: script.dataset.line,
+      current: script.querySelector('.script-line-current')?.textContent || '',
       bandScroll: document.querySelector('#teleprompter').scrollTop,
       scriptScroll: script.scrollTop,
       pressed: document.querySelector('#pause-script').getAttribute('aria-pressed'),
@@ -624,8 +615,9 @@ async function expectFreshTeleprompter(page) {
     };
   });
   expect(fresh.text).toContain('Welcome to my Video OS.');
-  expect(fresh.text).not.toContain('steady volume');
+  expect(fresh.text).toContain('steady volume');
   expect(fresh.line).toBe('0');
+  expect(fresh.current).toContain('Welcome to my Video OS.');
   expect(fresh.bandScroll).toBe(0);
   expect(fresh.scriptScroll).toBe(0);
   expect(fresh.pressed).toBe('false');
@@ -815,23 +807,28 @@ test('the live picture, face guide, and script band share one stage box', async 
     const placed = await page.evaluate(() => {
       const hit = (x, y) => {
         const el = document.elementFromPoint(x, y);
-        const chrome = el?.closest?.('.wizard-header, .steps, .compact-step-status, legend');
+        const chrome = el?.closest?.('.wizard-header, .steps, .compact-step-status, legend, .wizard-actions');
         return {
           x, y,
           id: el?.id || '',
           tag: el?.tagName || '',
-          onStage: Boolean(el?.closest?.('#video-stage, #teleprompter')),
+          onStage: Boolean(el?.closest?.('#video-stage')),
+          inScript: Boolean(el?.closest?.('#teleprompter')),
           chrome: chrome ? (chrome.id || chrome.tagName) : '',
         };
       };
+      const stage = document.querySelector('#video-stage').getBoundingClientRect();
       const band = document.querySelector('#teleprompter').getBoundingClientRect();
+      const line = document.querySelector('.script-line-current').getBoundingClientRect();
       const face = document.querySelector('#face-guide').getBoundingClientRect();
       const stop = document.querySelector('#stop-recording').getBoundingClientRect();
-      const bandHit = hit(band.left + (band.width / 2), band.top + (band.height / 2));
+      const bandHit = hit(line.left + (line.width / 2), line.top + (line.height / 2));
+      const scriptOverlapsStage = line.left < stage.right - 1 && line.right > stage.left + 1 && line.top < stage.bottom - 1 && line.bottom > stage.top + 1;
       const faceHit = hit(face.left + (face.width / 2), face.top + (face.height / 2));
       const stopHit = hit(stop.left + (stop.width / 2), stop.top + (stop.height / 2));
       return {
         bandHit,
+        scriptOverlapsStage,
         faceHit,
         stopHit,
         stop: { top: stop.top, right: stop.right, bottom: stop.bottom, left: stop.left, width: stop.width, height: stop.height },
@@ -839,8 +836,11 @@ test('the live picture, face guide, and script band share one stage box', async 
         innerHeight: window.innerHeight,
       };
     });
-    expect(placed.bandHit.onStage, JSON.stringify(placed.bandHit)).toBe(true);
-    expect(placed.bandHit.chrome, JSON.stringify(placed.bandHit)).toBe('');
+    expect(placed.scriptOverlapsStage, JSON.stringify(placed.bandHit)).toBe(false);
+    if (placed.bandHit.y >= 0 && placed.bandHit.y <= placed.innerHeight && !placed.bandHit.chrome) {
+      expect(placed.bandHit.inScript, JSON.stringify(placed.bandHit)).toBe(true);
+      expect(placed.bandHit.onStage, JSON.stringify(placed.bandHit)).toBe(false);
+    }
     expect(placed.faceHit.onStage, JSON.stringify(placed.faceHit)).toBe(true);
     expect(placed.faceHit.chrome, JSON.stringify(placed.faceHit)).toBe('');
     expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
@@ -852,6 +852,94 @@ test('the live picture, face guide, and script band share one stage box', async 
     expect(placed.stop.right).toBeLessThanOrEqual(placed.innerWidth + 1);
     expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
     await page.screenshot({ path: scene.shot });
+  }
+});
+
+test('the read-aloud script is below the camera and fully visible at an iPhone size', async ({ page }) => {
+  await page.clock.install();
+  const scenes = [
+    { camera: { width: 720, height: 1280 } },
+    { camera: { width: 1280, height: 720 } },
+  ];
+  for (const scene of scenes) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#f2c14e';
+      context.fillRect(0, 0, width, height);
+      const stream = canvas.captureStream(5);
+      class FakeRecorder {
+        constructor(_stream, options = {}) { this.mimeType = options.mimeType || 'video/webm'; this.state = 'inactive'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+        static isTypeSupported() { return true; }
+      }
+      window.MediaRecorder = FakeRecorder;
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream } });
+    }, scene.camera);
+    await mockApp(page);
+    await openToVideo(page);
+    await page.getByRole('button', { name: 'Record video' }).click();
+    await expect.poll(() => page.locator('#video-live').evaluate(video => video.videoWidth)).toBe(scene.camera.width);
+    await page.clock.fastForward(3_000);
+    await expect(page.locator('#stop-recording')).toBeVisible();
+    await expect(page.locator('#teleprompter')).toBeVisible();
+    const fitted = await page.evaluate(() => {
+      const stage = document.querySelector('#video-stage').getBoundingClientRect();
+      const live = document.querySelector('#video-live').getBoundingClientRect();
+      const band = document.querySelector('#teleprompter').getBoundingClientRect();
+      const face = document.querySelector('#face-guide').getBoundingClientRect();
+      const script = document.querySelector('#teleprompter-script');
+      const lines = [...script.querySelectorAll('.script-line')].map(line => {
+        const box = line.getBoundingClientRect();
+        return { text: line.textContent, top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+      });
+      const panel = script.getBoundingClientRect();
+      return {
+        stage, live, band, face,
+        ratio: face.width / face.height,
+        lines,
+        panel,
+        scrollGap: script.scrollHeight - script.clientHeight,
+        clamp: getComputedStyle(script).webkitLineClamp,
+        fontSize: parseFloat(getComputedStyle(script).fontSize),
+      };
+    });
+    expect(fitted.band.top).toBeGreaterThanOrEqual(fitted.stage.bottom - 1);
+    expect(boxesOverlap(fitted.band, fitted.live)).toBe(false);
+    expect(fitted.clamp === 'none' || fitted.clamp === '').toBe(true);
+    expect(fitted.fontSize).toBeGreaterThanOrEqual(17);
+    expect(fitted.lines.length).toBe(5);
+    expect(fitted.scrollGap).toBeLessThanOrEqual(1);
+    for (const line of fitted.lines) {
+      expect(line.left).toBeGreaterThanOrEqual(fitted.panel.left - 1);
+      expect(line.right).toBeLessThanOrEqual(fitted.panel.right + 1);
+      expect(line.top).toBeGreaterThanOrEqual(fitted.panel.top - 1);
+      expect(line.bottom).toBeLessThanOrEqual(fitted.panel.bottom + 1);
+    }
+    expect(fitted.ratio).toBeGreaterThanOrEqual(0.65);
+    expect(fitted.ratio).toBeLessThanOrEqual(0.8);
+    expect(fitted.face.height).toBeGreaterThanOrEqual(fitted.stage.height * 0.7);
+    expect(fitted.face.top).toBeGreaterThanOrEqual(fitted.stage.top - 1);
+    expect(fitted.face.bottom).toBeLessThanOrEqual(fitted.stage.bottom + 1);
+    await page.evaluate(() => { document.querySelector('#teleprompter-script').style.maxHeight = '36px'; });
+    await page.clock.fastForward(4_000);
+    await page.clock.fastForward(4_000);
+    const followed = await page.evaluate(() => {
+      const script = document.querySelector('#teleprompter-script');
+      const current = script.querySelector('.script-line-current');
+      const panel = script.getBoundingClientRect();
+      const box = current.getBoundingClientRect();
+      return {
+        text: current.textContent,
+        visible: box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1,
+      };
+    });
+    expect(followed.text).not.toContain('Welcome to my Video OS.');
+    expect(followed.visible).toBe(true);
   }
 });
 
@@ -930,9 +1018,10 @@ test('the head guide stays a vertical oval for landscape and portrait camera fra
     expect(layout.face.right).toBeLessThanOrEqual(layout.stage.right + 1);
     expect(layout.face.top).toBeGreaterThanOrEqual(layout.stage.top - 1);
     expect(layout.face.bottom).toBeLessThanOrEqual(layout.stage.bottom + 1);
-    expect(layout.face.width).toBeLessThanOrEqual(layout.stage.width * 0.9 + 2);
-    expect(boxesOverlap(layout.band, layout.face)).toBe(false);
-    expect(layout.band.bottom).toBeLessThanOrEqual(layout.face.top + 0.5);
+    expect(layout.face.height).toBeGreaterThanOrEqual(layout.stage.height * 0.7);
+    expect(layout.face.width).toBeLessThanOrEqual(layout.stage.width * 0.96 + 2);
+    expect(boxesOverlap(layout.band, layout.stage)).toBe(false);
+    expect(layout.band.top).toBeGreaterThanOrEqual(layout.stage.bottom - 1);
     expect(layout.stop.height).toBeGreaterThan(8);
     expect(layout.stop.width).toBeGreaterThan(8);
     expect(layout.stop.top).toBeGreaterThanOrEqual(0);

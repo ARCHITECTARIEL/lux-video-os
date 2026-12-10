@@ -1842,11 +1842,12 @@ function fitCaptureStage() {
   const controlsVisible = Boolean(controls && !controls.hidden);
   const lead = Math.max(12, Math.ceil(view.visibleTop - view.scrollerRect.top) + 8);
   const stackedControls = controlsVisible ? Math.ceil(controls.getBoundingClientRect().height) + 12 : 0;
+  const scriptHeight = visibleScriptHeight();
   let beside = false;
-  let raw = view.visibleBottom - (view.scrollerRect.top + lead) - stackedControls;
+  let raw = view.visibleBottom - (view.scrollerRect.top + lead) - stackedControls - scriptHeight;
   if (controlsVisible && raw < 168) {
     beside = true;
-    raw = view.visibleBottom - (view.scrollerRect.top + lead);
+    raw = view.visibleBottom - (view.scrollerRect.top + lead) - scriptHeight;
   }
   if (beside) capture.dataset.captureLayout = 'beside';
   else delete capture.dataset.captureLayout;
@@ -1888,8 +1889,9 @@ function containCaptureStage() {
   const controls = $('#video-recording-state');
   const beside = stage.parentElement?.dataset.captureLayout === 'beside';
   const controlsHeight = controls && !controls.hidden && !beside ? Math.ceil(controls.getBoundingClientRect().height) + 8 : 0;
+  const scriptHeight = visibleScriptHeight();
   const top = stage.getBoundingClientRect().top;
-  const overflow = top + stage.getBoundingClientRect().height + controlsHeight - (view.visibleBottom - 4);
+  const overflow = top + stage.getBoundingClientRect().height + controlsHeight + scriptHeight - (view.visibleBottom - 4);
   if (overflow <= 1) return;
   const ratio = Number(getComputedStyle(stage).getPropertyValue('--capture-ratio')) || 0.75;
   const height = Math.max(48, stage.getBoundingClientRect().height - overflow);
@@ -1902,6 +1904,12 @@ function containCaptureStage() {
   stage.style.maxHeight = `${Math.round(nextHeight)}px`;
   if (beside) stage.parentElement?.style.setProperty('--capture-controls-max', `${Math.round(nextHeight)}px`);
   revealCaptureStage();
+}
+
+function visibleScriptHeight() {
+  const band = $('#teleprompter');
+  if (!band || band.hidden) return 0;
+  return Math.ceil(band.getBoundingClientRect().height) + 12;
 }
 
 function layoutCaptureStage() {
@@ -2094,13 +2102,25 @@ function resetTeleprompter() {
   const bandHidden = band?.hidden;
   if (band) band.hidden = false;
   if (script) {
-    script.dataset.line = '0';
-    script.textContent = SCRIPT_LINES.slice(0, 2).join('\n');
+    script.dataset.line = '';
+    script.replaceChildren();
     script.scrollTop = 0;
   }
+  const live = $('#teleprompter-live');
+  if (live) live.textContent = '';
   if (band) {
     band.scrollTop = 0;
     band.hidden = Boolean(bandHidden);
+  }
+  renderTeleprompter(0);
+}
+
+function revealCurrentScriptLine(script, line) {
+  const lineBox = line.getBoundingClientRect();
+  const panelBox = script.getBoundingClientRect();
+  if (panelBox.height <= 0) return;
+  if (lineBox.top < panelBox.top - 1 || lineBox.bottom > panelBox.bottom + 1) {
+    script.scrollTop += lineBox.top - panelBox.top;
   }
 }
 
@@ -2108,13 +2128,31 @@ function renderTeleprompter(elapsedSeconds = state.scriptElapsed || 0) {
   const script = $('#teleprompter-script');
   if (!script || state.scriptPaused) return;
   state.scriptElapsed = Number(elapsedSeconds) || 0;
-  const start = Math.min(SCRIPT_LINES.length - 2, Math.max(0, Math.floor(state.scriptElapsed / 4)));
-  const next = SCRIPT_LINES.slice(start, start + 2).join('\n');
+  const start = Math.min(SCRIPT_LINES.length - 1, Math.max(0, Math.floor(state.scriptElapsed / 4)));
   const reduced = getComputedStyle(script).transitionDuration === '0s';
   script.dataset.motion = reduced ? 'instant' : 'step';
-  if (script.dataset.line === String(start) && script.textContent === next) return;
-  script.dataset.line = String(start);
-  script.textContent = next;
+  if (script.dataset.line !== String(start) || script.childElementCount !== SCRIPT_LINES.length) {
+    script.dataset.line = String(start);
+    if (script.childElementCount !== SCRIPT_LINES.length) {
+      script.replaceChildren(...SCRIPT_LINES.map((text, index) => {
+        const row = document.createElement('span');
+        row.className = 'script-line';
+        row.dataset.index = String(index);
+        row.textContent = text;
+        return row;
+      }));
+    }
+    for (const row of script.querySelectorAll('.script-line')) {
+      const current = row.dataset.index === String(start);
+      row.classList.toggle('script-line-current', current);
+      if (current) row.setAttribute('aria-current', 'true');
+      else row.removeAttribute('aria-current');
+    }
+    const live = $('#teleprompter-live');
+    if (live) live.textContent = SCRIPT_LINES[start];
+  }
+  const current = script.querySelector('.script-line-current');
+  if (current) revealCurrentScriptLine(script, current);
 }
 
 function toggleScriptPause() {

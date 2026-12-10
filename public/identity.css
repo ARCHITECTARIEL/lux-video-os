@@ -561,10 +561,18 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   gap: 10px;
 }
 [data-panel="2"][data-capturing] .video-capture[data-capture-layout="beside"] .video-stage {
+  grid-column: 1;
+  grid-row: 1;
   max-width: none;
   justify-self: center;
 }
+[data-panel="2"][data-capturing] .video-capture[data-capture-layout="beside"] .teleprompter {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
 [data-panel="2"][data-capturing] .video-capture[data-capture-layout="beside"] .recording-state {
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
   max-height: var(--capture-controls-max, 100%);
   align-self: start;
@@ -602,78 +610,69 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
 .face-guide {
   position: absolute;
   z-index: 2;
-  top: 46%;
+  top: 50%;
   left: 50%;
   box-sizing: border-box;
-  /* A head is taller than it is wide. The stage follows the camera frame, so a
-     landscape iPhone picture must not stretch this oval sideways. */
-  width: min(calc(62cqh * 3 / 4), 90cqw);
+  /* Tall enough for hair and chin at arm's length, and still an oval when the
+     camera frame is landscape. The width cap keeps the border inside the stage. */
+  width: min(calc(92cqh * 0.66), 96cqw);
   height: auto;
-  aspect-ratio: 3 / 4;
-  border: 2px solid rgba(255, 255, 255, .88);
+  aspect-ratio: 0.66;
+  border: 2px solid rgba(255, 255, 255, .92);
   border-radius: 50%;
   pointer-events: none;
   transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .28);
 }
 .teleprompter {
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  right: 0;
-  left: 0;
+  position: relative;
+  z-index: 1;
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  max-height: 13%;
-  margin: 0;
-  padding: 3px 8px 2px;
-  overflow: hidden;
-  background-color: transparent;
-  background-image: linear-gradient(to bottom, rgba(0, 0, 0, .55), rgba(0, 0, 0, 0));
-  color: #fff;
-  pointer-events: none;
+  width: 100%;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
 }
 #teleprompter-script {
-  flex: 1;
   min-width: 0;
+  max-height: min(11.5rem, 30dvh);
   margin: 0;
-  color: #fff;
-  font-size: 15px;
+  overflow: auto;
+  color: var(--text);
+  font-size: 18px;
   font-weight: 650;
-  line-height: 1.2;
-  white-space: pre-line;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, .9), 0 0 6px rgba(0, 0, 0, .65);
-  transition: opacity 180ms linear;
+  line-height: 1.45;
+  text-shadow: none;
+  transition: background-color 180ms linear;
 }
-@supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
-  .teleprompter {
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
-  }
+.script-line {
+  display: block;
+  padding: 1px 4px;
+  border-radius: 4px;
 }
-@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
-  .teleprompter {
-    background-image: linear-gradient(to bottom, rgba(0, 0, 0, .72), rgba(0, 0, 0, .62));
-  }
+.script-line-current {
+  background: var(--primary-soft);
+  color: var(--text);
 }
 .script-pause {
-  pointer-events: auto;
-  flex: 0 0 auto;
+  align-self: flex-start;
   min-width: 44px;
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 255, 255, .55);
-  border-radius: 7px;
-  background: rgba(0, 0, 0, .28);
-  color: #fff;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 650;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, .85);
 }
 .stop-hint { margin: 0; color: var(--text); font-size: 14px; font-weight: 650; }
 .video-check-status { margin: 12px 0 0; color: var(--text); font-size: 15px; font-weight: 650; }
@@ -909,7 +908,6 @@ legend { margin: 0 0 22px; padding: 0; font-size: 23px; font-weight: 650; letter
   .permission-explainer { grid-template-columns: 1fr; }
   .permission-mark { width: 38px; height: 38px; }
   .video-stage, .video-placeholder { min-height: min(56dvh, 390px); }
-  .teleprompter { padding-top: max(3px, env(safe-area-inset-top)); }
   .photo-capture-row { align-items: stretch; flex-direction: column; }
   .photo-capture-row .button, .photo-camera-actions .button { width: 100%; min-height: 48px; }
   .photo-camera-actions { align-items: stretch; flex-direction: column; }
