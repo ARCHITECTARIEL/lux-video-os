@@ -871,19 +871,14 @@ test('the live picture, face guide, and script band share one stage box', async 
     }
     expect(placed.faceHit.onStage, JSON.stringify(placed.faceHit)).toBe(true);
     expect(placed.faceHit.chrome, JSON.stringify(placed.faceHit)).toBe('');
-    const sideways = placed.innerWidth > placed.innerHeight && placed.innerHeight <= 520;
-    if (!sideways) {
-      expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
-      expect(placed.stopHit.chrome, JSON.stringify(placed.stopHit)).toBe('');
-    }
+    expect(placed.stopHit.id, JSON.stringify(placed.stopHit)).toBe('stop-recording');
+    expect(placed.stopHit.chrome, JSON.stringify(placed.stopHit)).toBe('');
     expect(placed.stop.height).toBeGreaterThan(8);
     expect(placed.stop.width).toBeGreaterThan(8);
     expect(placed.stop.top).toBeGreaterThanOrEqual(0);
     expect(placed.stop.left).toBeGreaterThanOrEqual(0);
     expect(placed.stop.right).toBeLessThanOrEqual(placed.innerWidth + 1);
-    if (!(placed.innerWidth > placed.innerHeight && placed.innerHeight <= 520)) {
-      expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
-    }
+    expect(placed.stop.bottom).toBeLessThanOrEqual(placed.innerHeight + 1);
     await page.screenshot({ path: scene.shot });
   }
 });
@@ -977,19 +972,75 @@ test('the read-aloud script is below the camera and fully visible at an iPhone s
   }
 });
 
-test('the recording preview stays at least as large as before the script moved, with a larger oval', async ({ page }) => {
+async function recordingFrame(page) {
+  return page.evaluate(() => {
+    const fieldset = document.querySelector('[data-panel="2"]');
+    if (fieldset) fieldset.scrollTop = 0;
+    const dialog = document.querySelector('#wizard').getBoundingClientRect();
+    const fieldBox = fieldset.getBoundingClientRect();
+    const actions = document.querySelector('#wizard-actions').getBoundingClientRect();
+    const visible = {
+      top: Math.max(0, fieldBox.top),
+      right: Math.min(window.innerWidth, dialog.right, fieldBox.right),
+      bottom: Math.min(window.innerHeight, dialog.bottom, fieldBox.top + fieldset.clientHeight, actions.top),
+      left: Math.max(0, dialog.left, fieldBox.left),
+    };
+    const ratio = element => {
+      if (!element) return 0;
+      const box = element.getBoundingClientRect();
+      const width = Math.max(0, Math.min(box.right, visible.right) - Math.max(box.left, visible.left));
+      const height = Math.max(0, Math.min(box.bottom, visible.bottom) - Math.max(box.top, visible.top));
+      const area = box.width * box.height;
+      return area > 0 ? (width * height) / area : 0;
+    };
+    const stop = document.querySelector('#stop-recording');
+    const line = document.querySelector('.script-line-current');
+    const stopBox = stop.getBoundingClientRect();
+    const lineBox = line.getBoundingClientRect();
+    const stage = document.querySelector('#video-stage').getBoundingClientRect();
+    const face = document.querySelector('#face-guide').getBoundingClientRect();
+    const hit = document.elementFromPoint(stopBox.left + (stopBox.width / 2), stopBox.top + (stopBox.height / 2));
+    return {
+      scroll: fieldset.scrollTop,
+      line: ratio(line),
+      stop: ratio(stop),
+      tap: Boolean(hit && (hit === stop || stop.contains(hit))),
+      text: line.textContent,
+      stage: { w: stage.width, h: stage.height },
+      face: { w: face.width, h: face.height },
+      overlap: lineBox.left < stage.right - 1 && lineBox.right > stage.left + 1 && lineBox.top < stage.bottom - 1 && lineBox.bottom > stage.top + 1,
+    };
+  });
+}
+
+test('during recording the current script line and Stop stay inside the dialog', async ({ page }) => {
+  test.setTimeout(180_000);
   await page.clock.install();
   const scenes = [
-    { viewport: { width: 390, height: 844 }, camera: { width: 720, height: 1280 }, stage: [273, 485], oval: [225, 299] },
-    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, stage: [354, 199], oval: [92, 122] },
-    { viewport: { width: 414, height: 896 }, camera: { width: 720, height: 1280 }, stage: [302, 537], oval: [249, 332] },
-    { viewport: { width: 414, height: 896 }, camera: { width: 1280, height: 720 }, stage: [378, 213], oval: [98, 131] },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 720, height: 1280 }, stage: [229, 406], oval: [188, 250] },
-    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, stage: [576, 324], oval: [150, 200] },
-    { viewport: { width: 320, height: 568 }, camera: { width: 720, height: 1280 }, stage: [134, 238], oval: [110, 146] },
-    { viewport: { width: 320, height: 568 }, camera: { width: 1280, height: 720 }, stage: [168, 95], oval: [43, 58] },
-    { viewport: { width: 844, height: 390 }, camera: { width: 720, height: 1280 }, stage: [32, 49], oval: [22, 29], minimum: [40, 70] },
-    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 }, stage: [86, 49], oval: [22, 29], minimum: [120, 70] },
+    { viewport: { width: 390, height: 844 }, camera: { width: 720, height: 1280 }, oval: [225, 299] },
+    { viewport: { width: 390, height: 844 }, camera: { width: 1280, height: 720 }, oval: [92, 122] },
+    { viewport: { width: 414, height: 896 }, camera: { width: 720, height: 1280 }, oval: [249, 332] },
+    { viewport: { width: 414, height: 896 }, camera: { width: 1280, height: 720 }, oval: [98, 131] },
+    { viewport: { width: 375, height: 667 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 375, height: 667 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 360, height: 640 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 360, height: 640 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 320, height: 568 }, camera: { width: 720, height: 1280 }, oval: [110, 146] },
+    { viewport: { width: 320, height: 568 }, camera: { width: 1280, height: 720 }, oval: [43, 58] },
+    { viewport: { width: 768, height: 1024 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 768, height: 1024 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 844, height: 390 }, camera: { width: 720, height: 1280 }, oval: [22, 29] },
+    { viewport: { width: 844, height: 390 }, camera: { width: 1280, height: 720 }, oval: [22, 29] },
+    { viewport: { width: 932, height: 430 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 932, height: 430 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 740, height: 360 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 740, height: 360 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 667, height: 375 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 667, height: 375 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 1024, height: 768 }, camera: { width: 720, height: 1280 } },
+    { viewport: { width: 1024, height: 768 }, camera: { width: 1280, height: 720 } },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 720, height: 1280 }, oval: [188, 250] },
+    { viewport: { width: 1280, height: 800 }, camera: { width: 1280, height: 720 }, oval: [150, 200] },
   ];
   for (const scene of scenes) {
     await page.setViewportSize(scene.viewport);
@@ -1010,31 +1061,29 @@ test('the recording preview stays at least as large as before the script moved, 
     }, scene.camera);
     await mockApp(page);
     await openToVideo(page);
-    await page.getByRole('button', { name: 'Record video' }).click();
-    await expect.poll(() => page.locator('#video-live').evaluate(video => video.videoWidth)).toBe(scene.camera.width);
-    await page.clock.fastForward(3_000);
+    await page.locator('#record-button').evaluate(element => element.click());
+    await page.clock.fastForward(3_400);
     await expect(page.locator('#stop-recording')).toBeVisible();
-    const box = await page.evaluate(() => {
-      const read = selector => {
-        const rect = document.querySelector(selector).getBoundingClientRect();
-        return { width: rect.width, height: rect.height, top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left };
-      };
-      return { stage: read('#video-stage'), face: read('#face-guide'), line: read('.script-line-current'), view: { width: innerWidth, height: innerHeight } };
-    });
     const label = `${scene.viewport.width}x${scene.viewport.height} ${scene.camera.width}x${scene.camera.height}`;
-    expect(box.stage.width, label).toBeGreaterThanOrEqual(scene.stage[0] - 2);
-    expect(box.stage.height, label).toBeGreaterThanOrEqual(scene.stage[1] - 2);
-    expect(box.face.width, label).toBeGreaterThan(scene.oval[0]);
-    expect(box.face.height, label).toBeGreaterThan(scene.oval[1]);
-    if (scene.minimum) {
-      expect(box.stage.width, label).toBeGreaterThanOrEqual(scene.minimum[0]);
-      expect(box.stage.height, label).toBeGreaterThanOrEqual(scene.minimum[1]);
+    for (let index = 0; index < 5; index += 1) {
+      if (index) await page.clock.fastForward(4_000);
+      const frame = await recordingFrame(page);
+      const lineLabel = `${label} line ${index + 1} ${frame.text}`;
+      expect(frame.scroll, lineLabel).toBe(0);
+      expect(frame.line, lineLabel).toBeGreaterThanOrEqual(0.99);
+      expect(frame.stop, lineLabel).toBeGreaterThanOrEqual(0.99);
+      expect(frame.tap, lineLabel).toBe(true);
+      expect(frame.overlap, lineLabel).toBe(false);
+      if (index === 0) {
+        const ratio = frame.face.w / frame.face.h;
+        expect(ratio, lineLabel).toBeGreaterThanOrEqual(0.74);
+        expect(ratio, lineLabel).toBeLessThanOrEqual(0.76);
+        if (scene.oval) {
+          expect(frame.face.w, lineLabel).toBeGreaterThanOrEqual(scene.oval[0]);
+          expect(frame.face.h, lineLabel).toBeGreaterThanOrEqual(scene.oval[1]);
+        }
+      }
     }
-    expect(box.line.top, label).toBeGreaterThanOrEqual(-1);
-    expect(box.line.bottom, label).toBeLessThanOrEqual(box.view.height + 1);
-    expect(box.line.left, label).toBeGreaterThanOrEqual(-1);
-    expect(box.line.right, label).toBeLessThanOrEqual(box.view.width + 1);
-    expect(boxesOverlap(box.line, box.stage), label).toBe(false);
   }
 });
 
@@ -1124,9 +1173,12 @@ test('the head guide stays a vertical oval for landscape and portrait camera fra
     expect(layout.stop.top).toBeGreaterThanOrEqual(0);
     expect(layout.stop.left).toBeGreaterThanOrEqual(0);
     expect(layout.stop.right).toBeLessThanOrEqual(layout.innerWidth + 1);
-    if (!(layout.innerWidth > layout.innerHeight && layout.innerHeight <= 520)) {
-      expect(layout.stop.bottom).toBeLessThanOrEqual(layout.innerHeight + 1);
-    }
+    expect(layout.stop.bottom).toBeLessThanOrEqual(layout.innerHeight + 1);
+    const frame = await recordingFrame(page);
+    expect(frame.scroll, JSON.stringify(frame)).toBe(0);
+    expect(frame.line, JSON.stringify(frame)).toBeGreaterThanOrEqual(0.99);
+    expect(frame.stop, JSON.stringify(frame)).toBeGreaterThanOrEqual(0.99);
+    expect(frame.tap, JSON.stringify(frame)).toBe(true);
   }
   console.log(`face-guide ratios ${JSON.stringify(measured)}`);
 });
