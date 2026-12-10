@@ -18,7 +18,7 @@ export function parseSpaceBindingArguments(args) {
     values[positional[i]] = positional[i + 1];
   }
   const environment = values['--environment'];
-  if (environment !== 'verification' && environment !== 'production') fail('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED');
+  if (environment !== 'verification' && environment !== 'preview' && environment !== 'production') fail('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED');
   // Requesting --environment production alone is deliberately not enough --
   // see PRODUCTION_BINDING_NOT_EXPLICITLY_CONFIRMED in the repository, which
   // this flag feeds via VIDEO_OS_PRODUCTION_BINDING_CONFIRMED below.

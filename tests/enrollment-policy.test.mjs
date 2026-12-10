@@ -126,6 +126,21 @@ test('private canary boundary rejects historical enrollment records and missing 
   assert.equal(enrollmentCanaryStartedAt({ VERCEL_ENV: 'preview' }), null);
 });
 
+test('retry is offered only for a retryable failure that still has an attempt left', () => {
+  const failed = (failureCode, attemptCount) => ({
+    id: 'enrollment', status: ENROLLMENT_STATUSES.FAILED, stateVersion: 2, displayName: 'Owner',
+    failureCode, failureMessage: 'Could not read the video.', attemptCount,
+    sourceMetadata: {}, createdAt: 'now', updatedAt: 'now',
+  });
+  const inspected = enrollmentDto(failed('MEDIA_INSPECTION_FAILED', 1));
+  assert.equal(inspected.retry, null);
+  assert.equal(inspected.failure.retryable, false);
+  assert.deepEqual(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 1)).retry, { allowed: true, action: 'retry' });
+  assert.equal(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 1)).failure.retryable, true);
+  assert.equal(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 3)).retry, null);
+  assert.equal(enrollmentDto(failed('PERSISTENCE', 2)).retry.allowed, true);
+});
+
 test('terminal cleanup policy preserves retryable failures until retry or TTL expiry', () => {
   assert.equal(enrollmentNeedsTerminalCleanup({ status: ENROLLMENT_STATUSES.FAILED, attemptCount: 1, failureCode: 'PERSISTENCE' }), false);
   assert.equal(enrollmentNeedsTerminalCleanup({ status: ENROLLMENT_STATUSES.FAILED, attemptCount: 3, failureCode: 'PERSISTENCE' }), true);

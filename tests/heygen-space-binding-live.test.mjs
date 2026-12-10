@@ -40,6 +40,7 @@ test('isolated live: pinned HeyGen space bootstrap is atomic, idempotent, fresh,
   let clockOffset = 0;
   const repo = createHeygenSpaceBindingRepository({
     now: () => new Date(Date.now() + clockOffset),
+    loadPinnedHeygenSpaceMarkerManifest: async () => null,
     qualifyHeygenCredential: options => qualifyHeygenCredential({
       ...options,
       fetchImpl: async (url, request) => {

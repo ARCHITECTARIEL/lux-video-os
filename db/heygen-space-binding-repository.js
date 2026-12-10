@@ -43,6 +43,9 @@ const TARGET_PATHS = Object.freeze({
   verification: fileURLToPath(BUNDLED
     ? new URL('./runtime-repository/config/database-target.verification.json', import.meta.url)
     : new URL('../config/database-target.verification.json', import.meta.url)),
+  preview: fileURLToPath(BUNDLED
+    ? new URL('./runtime-repository/config/database-target.preview.json', import.meta.url)
+    : new URL('../config/database-target.preview.json', import.meta.url)),
   production: fileURLToPath(BUNDLED
     ? new URL('./runtime-repository/config/database-target.production.json', import.meta.url)
     : new URL('../config/database-target.production.json', import.meta.url)),
@@ -53,6 +56,7 @@ const TARGET_PATHS = Object.freeze({
 // the pin has to be deliberately recomputed and reviewed, same as before.
 const PINNED_TARGET_CANONICAL_SHA256 = Object.freeze({
   verification: '2bb9ea3cfafa560248ba9caf02e0f6bd4d2c85b03b5a6a75450b2934c49f0d8e',
+  preview: '704e97add5260f53340362f6d4223da5f5e7d140d8a6b20a09fd412bf89eb020',
   production: '0207fdc0d223cd91e94478623502472d89eb2b2b3aadcf137c2b8584c32fc3d1',
 });
 const PINNED_APPLICATION_PROJECT_ID = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
@@ -200,10 +204,10 @@ function providerOriginScopeKey(credentialScopeFingerprint) {
   return createHash('sha256').update(PROVIDER_CREDENTIAL_SCOPE_DOMAIN).update(credentialScopeFingerprint, 'utf8').digest('hex');
 }
 
-// Returns the validated binding environment ('verification' or 'production').
-// Two independent concerns are checked here and must both keep holding:
-// Administrative bootstrap is forbidden in deployed production. Runtime
-// resolution may use only the pinned Vercel project and production target.
+// Returns the validated binding environment ('verification', 'preview', or 'production').
+// Administrative bootstrap is forbidden in deployed production. Deployed
+// production cannot select the Preview database, and Preview cannot select
+// the production database.
 function assertBindingEnvironment(env, operation = 'bootstrap') {
   if (operation !== 'bootstrap' && operation !== 'resolve') {
     throw failure('HEYGEN_BINDING_OPERATION_UNSUPPORTED', 'Binding operation is unsupported.');
@@ -223,8 +227,8 @@ function assertBindingEnvironment(env, operation = 'bootstrap') {
     }
     return 'production';
   }
-  if (requested !== 'verification' && requested !== 'production') {
-    throw failure('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED', 'Only the pinned verification or production target is supported.');
+  if (requested !== 'verification' && requested !== 'preview' && requested !== 'production') {
+    throw failure('HEYGEN_BINDING_ENVIRONMENT_UNSUPPORTED', 'Only the pinned verification, preview, or production target is supported.');
   }
   if (requested === 'production') {
     const confirmed = typeof env.VIDEO_OS_PRODUCTION_BINDING_CONFIRMED === 'string'
@@ -261,7 +265,11 @@ async function defaultTargetPreflight(env, dependencies, operation) {
     requiredEnvironment: environment,
   });
   const targetCanonicalSha256 = createHash('sha256').update(canonicalJsonBytes(targetEvidence.target)).digest('hex');
-  const expectedBinding = environment === 'production' ? 'canonical-repository-manifest' : 'verification-manifest';
+  const expectedBinding = environment === 'production'
+    ? 'canonical-repository-manifest'
+    : environment === 'preview'
+      ? 'preview-manifest'
+      : 'verification-manifest';
   if (targetCanonicalSha256 !== PINNED_TARGET_CANONICAL_SHA256[environment]
     || targetEvidence.targetManifestBinding !== expectedBinding) {
     throw failure('TARGET_MANIFEST_UNBOUND', `Pinned ${environment} target manifest changed.`);
@@ -386,6 +394,13 @@ async function ensureBootstrapBindingTx(tx, { accountId, preflight, proof, refs 
   throw failure('HEYGEN_SPACE_BINDING_CONFLICT', 'HeyGen space binding could not be established atomically.', 409);
 }
 
+function pinnedPromotionObservedAt(proof) {
+  // A live marker proof carries the immutable original observation and a newer
+  // read. The promotion records the original, which is what a later resolve
+  // compares. The fresh read changes on every check and is not stored here.
+  return proof.originSpaceObservedAt || proof.spaceObservedAt;
+}
+
 function exactExistingPromotion(promotion, binding, scope, proof, refs) {
   const observedAt = promotion?.observedAt instanceof Date
     ? promotion.observedAt.toISOString()
@@ -398,7 +413,7 @@ function exactExistingPromotion(promotion, binding, scope, proof, refs) {
     || promotion.originScopeKey !== binding.originScopeKey
     || promotion.verifiedAccountScopeId !== scope.id || promotion.state !== 'verified'
     || promotion.evidenceDigest !== proof.identityDigest || promotion.evidenceRef !== refs.promotion
-    || observedAt !== (proof.originSpaceObservedAt || proof.spaceObservedAt) || verifiedAt == null
+    || observedAt !== pinnedPromotionObservedAt(proof) || verifiedAt == null
     || Date.parse(verifiedAt) < Date.parse(observedAt) || promotion.revokedAt !== null) {
     throw failure('HEYGEN_SPACE_PROMOTION_CONFLICT', 'Existing HeyGen space promotion conflicts with pinned evidence.', 409);
   }
@@ -430,7 +445,7 @@ async function ensurePromotionTx(tx, { accountId, binding, scope, proof, refs, n
     state: 'verified',
     evidenceDigest: proof.identityDigest,
     evidenceRef: refs.promotion,
-    observedAt: new Date(proof.spaceObservedAt),
+    observedAt: new Date(pinnedPromotionObservedAt(proof)),
     verifiedAt: now,
   }).returning();
   return exactExistingPromotion(created, binding, scope, proof, refs);
@@ -467,7 +482,7 @@ function makeBinding({ accountId, preflight, proof, binding, scope, promotion })
 function assertBindingIdentity(binding) {
   if (!BINDING_BRANDS.has(binding) || !Object.isFrozen(binding)
     || binding.version !== HEYGEN_SPACE_BINDING_VERSION || binding.provider !== 'heygen'
-    || binding.scopeType !== 'space' || !['verification', 'production'].includes(binding.environment)) {
+    || binding.scopeType !== 'space' || !['verification', 'preview', 'production'].includes(binding.environment)) {
     throw failure('HEYGEN_SPACE_BINDING_UNVERIFIED', 'HeyGen space binding is not verified.');
   }
   exactText(binding.projectId, 'binding projectId', 255);
@@ -591,6 +606,16 @@ export function assertHeygenProviderReceiptTx(tx, input) {
   return value.providerBinding;
 }
 
+function retainedMarkerApplies(env, preflight, bootstrap) {
+  const vercel = String(env.VERCEL_ENV || '').trim().toLowerCase();
+  // Deployed production resolves through the live marker and never bootstraps.
+  if (preflight.environment === 'production' && vercel === 'production') return !bootstrap;
+  // Preview runtime, the Preview database, and the isolated verification
+  // binding use that same read. Local bootstrap can leave VERCEL_ENV unset.
+  if (vercel === 'preview' || preflight.environment === 'preview' || preflight.environment === 'verification') return true;
+  return false;
+}
+
 function dependenciesFor(trusted = {}) {
   const allowed = new Set([
     'env', 'now', 'executor', 'targetPreflight', 'lstat', 'loadTargetManifest', 'loadSchemaLock',
@@ -644,13 +669,17 @@ export function createHeygenSpaceBindingRepository(trustedDependencies = {}) {
     const preflight = await dependencies.targetPreflight(env, dependencies, operation);
     const anchorNow = exactDate(dependencies.now());
     const bootstrap = privateEvidenceDir !== null;
-    const markerManifest = !bootstrap && preflight.environment === 'production' && String(env.VERCEL_ENV || '').trim() === 'production'
+    const markerManifest = retainedMarkerApplies(env, preflight, bootstrap)
       ? await dependencies.loadPinnedHeygenSpaceMarkerManifest()
       : null;
     const identityRoot = markerManifest ? await dependencies.loadPinnedHeygenSpaceAnchorIdentity() : null;
-    let anchor = bootstrap
-      ? await dependencies.loadVerifiedHeygenSpaceAnchor({ privateEvidenceDirectory: privateEvidenceDir, now: anchorNow })
-      : identityRoot || await dependencies.loadPinnedHeygenSpaceAnchorProjection({ now: anchorNow });
+    // An active marker is the only freshness source. A missing or rejected
+    // live read must not fall through to the saved observation.
+    let anchor = markerManifest
+      ? identityRoot
+      : bootstrap
+        ? await dependencies.loadVerifiedHeygenSpaceAnchor({ privateEvidenceDirectory: privateEvidenceDir, now: anchorNow })
+        : await dependencies.loadPinnedHeygenSpaceAnchorProjection({ now: anchorNow });
     const credential = selectCredential(env);
     if (typeof anchor?.credentialKeyFingerprint !== 'string'
       || credentialKeyFingerprint(credential) !== anchor.credentialKeyFingerprint) {
@@ -667,7 +696,9 @@ export function createHeygenSpaceBindingRepository(trustedDependencies = {}) {
     }
     const proofNow = exactDate(dependencies.now());
     const proof = assertProofShape(dependencies.validateFreshHeygenQualification(anchor, qualification, { now: proofNow }));
-    const assertFreshProof = bootstrap ? dependencies.assertFreshHeygenBootstrapProof : dependencies.assertFreshHeygenSpaceProof;
+    const assertFreshProof = markerManifest || !bootstrap
+      ? dependencies.assertFreshHeygenSpaceProof
+      : dependencies.assertFreshHeygenBootstrapProof;
     assertFreshProof(proof, { now: proofNow });
     assertRuntimeInputsStable(env, preflight, credential, operation, markerAssetId);
     return { env, preflight, credential, operation, markerAssetId, proof, assertFreshProof, refs: evidenceRefs(proof) };
