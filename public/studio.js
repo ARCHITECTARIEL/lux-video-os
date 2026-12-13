@@ -2553,9 +2553,80 @@ function resultCard(item) {
     actions.append(preview, download);
   }
   if (status === 'FAILED_RETRYABLE') actions.append(node('span', 'result-meta', 'Review inputs before any new submission.'));
+  if (item.id) actions.append(reportProblemControl(item));
   body.append(actions);
   card.append(media, body);
   return card;
+}
+
+// A customer-initiated path to the team, closing a real gap: before this,
+// the only contact mechanism anywhere in the product was a personal mailto:
+// link buried in /privacy and /terms, framed around data-deletion requests.
+// Collapsed by default so it doesn't crowd every card; posts to
+// /api/video-os-lite/support, which always logs the report for the admin
+// console's existing Activity tab and additionally emails it in real time
+// only if a destination has been configured server-side.
+function reportProblemControl(item) {
+  const wrapper = node('div', 'result-report');
+  const toggle = node('button', 'button quiet compact result-report-toggle', 'Report a problem');
+  toggle.type = 'button';
+  const form = node('form', 'result-report-form');
+  form.hidden = true;
+  const label = node('label', 'result-meta', "What's wrong?");
+  const textarea = document.createElement('textarea');
+  textarea.rows = 3;
+  textarea.maxLength = 2000;
+  textarea.required = true;
+  textarea.setAttribute('aria-label', `Describe the problem with ${item.title || 'this video'}`);
+  label.append(textarea);
+  const status = node('span', 'result-meta result-report-status');
+  status.hidden = true;
+  const actions = node('div', 'result-report-actions');
+  const submit = node('button', 'button primary compact', 'Send report');
+  submit.type = 'submit';
+  const cancel = node('button', 'button quiet compact', 'Cancel');
+  cancel.type = 'button';
+  actions.append(submit, cancel);
+  form.append(label, actions, status);
+  wrapper.append(toggle, form);
+
+  const collapse = () => {
+    form.hidden = true;
+    toggle.hidden = false;
+    toggle.focus();
+  };
+  toggle.addEventListener('click', () => {
+    toggle.hidden = true;
+    form.hidden = false;
+    textarea.focus();
+  });
+  cancel.addEventListener('click', collapse);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const message = textarea.value.trim();
+    if (!message) return;
+    submit.disabled = true;
+    cancel.disabled = true;
+    status.hidden = true;
+    try {
+      const data = await getJson('/api/video-os-lite/support', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: item.id, message }),
+      });
+      textarea.value = '';
+      collapse();
+      showToast(data.notified ? 'Report sent. Our team was notified.' : 'Report sent. Our team will review it.');
+    } catch (error) {
+      status.hidden = false;
+      status.textContent = error?.code === 'rate_limited'
+        ? 'Too many reports submitted recently. Try again later.'
+        : 'Could not send the report. Try again.';
+      submit.disabled = false;
+      cancel.disabled = false;
+    }
+  });
+  return wrapper;
 }
 
 function combinedResults() {

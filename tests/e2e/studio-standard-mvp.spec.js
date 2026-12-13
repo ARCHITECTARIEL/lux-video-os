@@ -704,3 +704,75 @@ test('actual history DTOs recover in fresh desktop/mobile contexts with acceptan
     } finally { await context.close(); }
   }
 });
+
+test.describe('report a problem', () => {
+  const reportedResults = [
+    {
+      id: 'reported-job',
+      title: 'A video that failed',
+      tier: 'standard',
+      status: 'FAILED_FINAL',
+      outputAccepted: false,
+      url: '/unsafe-failed.mp4',
+    },
+  ];
+
+  test('toggling the control reveals the form, and Cancel collapses it and restores focus', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    const toggle = card.locator('.result-report-toggle');
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toBeHidden();
+    const textarea = card.locator('.result-report-form textarea');
+    await expect(textarea).toBeVisible();
+    await expect(textarea).toHaveAccessibleName(/A video that failed/);
+    await expect(textarea).toBeFocused();
+
+    await card.getByRole('button', { name: 'Cancel' }).click();
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toBeFocused();
+  });
+
+  test('submitting a report posts the jobId and message, then shows a toast and collapses the form', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    const requests = [];
+    await page.route('**/api/video-os-lite/support', (route) => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill(json({ ok: true, correlationId: 'corr-e2e', notified: true }));
+    });
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    await card.locator('.result-report-toggle').click();
+    await card.locator('.result-report-form textarea').fill('The video never finished rendering.');
+    await card.getByRole('button', { name: 'Send report' }).click();
+
+    await expect(page.locator('#toast')).toContainText('Our team was notified');
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await expect(card.locator('.result-report-toggle')).toBeVisible();
+    expect(requests).toEqual([{ jobId: 'reported-job', message: 'The video never finished rendering.' }]);
+  });
+
+  test('a rate-limited response keeps the form open with an inline message and re-enables the buttons', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    await page.route('**/api/video-os-lite/support', (route) => route.fulfill(
+      json({ ok: false, code: 'rate_limited', error: 'Too many reports submitted recently. Try again later.' }, 429),
+    ));
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    await card.locator('.result-report-toggle').click();
+    await card.locator('.result-report-form textarea').fill('Still broken.');
+    const submit = card.getByRole('button', { name: 'Send report' });
+    await submit.click();
+
+    await expect(card.locator('.result-report-status')).toContainText('Too many reports submitted recently.');
+    await expect(card.locator('.result-report-form')).toBeVisible();
+    await expect(submit).toBeEnabled();
+    await expect(card.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+});
