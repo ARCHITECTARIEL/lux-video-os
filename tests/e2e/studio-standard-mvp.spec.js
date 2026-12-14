@@ -339,6 +339,43 @@ test.describe('account-owned result presentation', () => {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
+  test('every job card shows its exact, full, copyable reference ID', async ({ page, context }) => {
+    const jobId = 'ref-check-job-123e4567-e89b-12d3-a456-426614174000';
+    const results = [{
+      id: jobId,
+      title: 'Reference ID check',
+      tier: 'standard',
+      status: 'FAILED_FINAL',
+      message: 'Processing failed.',
+      outputAccepted: false,
+    }];
+    await installWorkspaceRoutes(page, { results, session: SIGNED_IN_SESSION });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/#videos');
+
+    const card = page.locator(`[data-job-id="${jobId}"]`);
+    // Admin lookup (routes/video-os-lite/admin.js) matches entity IDs by
+    // exact string equality -- a shortened or formatted ID would not resolve
+    // there, so this must be the untruncated value, not just "an ID-shaped string".
+    const referenceText = await card.locator('.result-reference').evaluate(
+      (element) => Array.from(element.childNodes).find((n) => n.nodeType === Node.TEXT_NODE)?.textContent,
+    );
+    expect(referenceText).toBe(`Reference: ${jobId}`);
+
+    const copyButton = card.locator('.result-reference-copy');
+    await expect(copyButton).toHaveAccessibleName(`Copy reference ID ${jobId}`);
+    await copyButton.click();
+    await expect(page.locator('#toast')).toContainText('Reference ID copied');
+    const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboardText).toBe(jobId);
+
+    // No horizontal overflow at a narrow mobile width, per this project's
+    // established convention for result-list content.
+    await page.setViewportSize({ width: 360, height: 740 });
+    const overflow = await card.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+
   test('a newer processing job is not masked by automatic preview of an older accepted video', async ({ page }) => {
     const results = [
       {

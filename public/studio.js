@@ -115,6 +115,32 @@ function showToast(message) {
   showToast.timer = window.setTimeout(() => { target.hidden = true; }, 5000);
 }
 
+// Copies arbitrary text (not tied to a form control, unlike copyForRecording
+// in copywriter.js) so a job's reference ID can be copied straight from a
+// plain-text span. Falls back to a throwaway offscreen input for browsers or
+// contexts without navigator.clipboard (e.g. non-HTTPS/embedded views).
+async function copyPlainText(text, { onCopied, onFailed } = {}) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const input = document.createElement('input');
+      input.value = text;
+      input.setAttribute('readonly', '');
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.append(input);
+      input.select();
+      const copied = document.execCommand?.('copy');
+      input.remove();
+      if (!copied) throw new Error('Clipboard access is unavailable.');
+    }
+    onCopied?.();
+  } catch {
+    onFailed?.();
+  }
+}
+
 function setNotice(message = '', tone = 'info', retry = false) {
   const notice = $('#app-notice');
   $('#app-notice-text').textContent = message;
@@ -2541,6 +2567,18 @@ function resultCard(item) {
   body.append(node('strong', null, item.title || 'Untitled video'));
   const details = [safeProviderName(item), formatDate(item.updatedAt || item.createdAt)];
   body.append(node('span', 'result-meta', details.join(' · ')));
+  if (item.id) {
+    const reference = node('span', 'result-reference', 'Reference: ' + item.id);
+    const copyReference = node('button', 'button quiet compact result-reference-copy', 'Copy');
+    copyReference.type = 'button';
+    copyReference.setAttribute('aria-label', 'Copy reference ID ' + item.id);
+    copyReference.addEventListener('click', () => copyPlainText(String(item.id), {
+      onCopied: () => showToast('Reference ID copied. Include it if you contact support.'),
+      onFailed: () => showToast('Could not copy automatically. Select and copy the reference ID shown above.'),
+    }));
+    reference.append(copyReference);
+    body.append(reference);
+  }
   body.append(node('span', 'result-message', item.message || statusCopy(status, item)));
   const actions = node('div', 'result-actions');
   if (accepted && url) {
