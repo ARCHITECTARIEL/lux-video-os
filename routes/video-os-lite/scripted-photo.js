@@ -34,6 +34,7 @@ import {
 } from '../../lib/scripted-photo-quote.js';
 import { observeProviderAvatarConsent } from '../../lib/provider-avatar-consent.js';
 import { logOpsEvent } from '../../lib/ops-log.js';
+import { protectedStagingOrigin } from '../../lib/vercel-staging-origin.js';
 import {
   parseOrThrow,
   scriptedPhotoQuoteRequestSchema,
@@ -92,10 +93,18 @@ export function scriptedPhotoCapabilities(env = process.env) {
 
 function assertTransport(req, env, { json = false } = {}) {
   const headers = req.headers || {};
-  const originAccepted = json
-    ? headers.origin === env.VIDEO_OS_PUBLIC_ORIGIN
-    : headers.origin === undefined || headers.origin === env.VIDEO_OS_PUBLIC_ORIGIN;
-  if (!env.VIDEO_OS_PUBLIC_ORIGIN
+  const staged = env.VIDEO_OS_STAGING_SCRIPTED_PHOTO === 'true';
+  let origin = env.VIDEO_OS_PUBLIC_ORIGIN;
+  if (staged) {
+    const canonical = URL.canParse(origin) ? new URL(origin) : null;
+    origin = canonical?.protocol === 'https:' && canonical.origin === origin
+      ? protectedStagingOrigin(origin, env)
+      : null;
+  }
+  const hostAccepted = !staged || `https://${String(headers.host || '').toLowerCase()}` === origin;
+  const originAccepted = headers.origin === origin || (!json && headers.origin === undefined);
+  if (!origin
+    || !hostAccepted
     || !originAccepted
     || !['same-origin', 'none', undefined].includes(headers['sec-fetch-site'])) {
     throw routeError('origin_not_allowed', 'Origin not allowed.', 403);

@@ -1907,6 +1907,7 @@ test('zero-admission provider hold exits Creating and does not retry either comp
   await expect(page.locator('#wizard')).toBeHidden();
   await expect(page.locator('#notice')).toContainText('No provider request was sent');
   await expect(page.getByText('Draft', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: 'Presenter creation progress' })).toHaveCount(0);
   expect(mock.calls.filter(call => call.endpoint === 'identities' && call.body.action === 'submit')).toHaveLength(1);
   expect(mock.calls.some(call => call.endpoint === 'identities' && call.body.action === 'refresh')).toBe(false);
 });
@@ -1924,6 +1925,9 @@ test('ambiguous provider admission stays on an explicit reconciliation hold with
   await expect(page.locator('#wizard')).toBeVisible();
   await expect(page.locator('#compact-step-label')).toContainText('4 of 5: Creating');
   await expect(page.locator('#wizard-status')).toContainText('held for reconciliation');
+  const progress = page.locator('#component-progress').getByRole('progressbar', { name: 'Presenter creation progress' });
+  await expect(progress).toHaveAttribute('value', '0');
+  await expect(page.locator('[data-panel="4"] .processing-orbit')).toBeHidden();
   expect(mock.calls.filter(call => call.endpoint === 'identities' && call.body.action === 'submit')).toHaveLength(1);
   expect(mock.calls.some(call => call.endpoint === 'identities' && call.body.action === 'refresh')).toBe(false);
 });
@@ -1934,8 +1938,13 @@ test('existing provider processing still resumes to a genuinely ready identity a
   const mock = await mockApp(page, { providerEnabled: true, initialIdentities: [processing] });
   await page.goto('/identity.html');
   await expect(page.getByText('Processing').first()).toBeVisible();
+  const progress = page.getByRole('progressbar', { name: 'Presenter creation progress' });
+  await expect(progress).toHaveAttribute('value', '0');
+  await expect(progress).toHaveAttribute('aria-valuetext', '0 of 2 components ready');
   await page.clock.fastForward(8_500);
   await expect(page.getByText('Ready').first()).toBeVisible();
+  await expect(progress).toHaveAttribute('value', '2');
+  await expect(progress).toHaveAttribute('aria-valuetext', '2 of 2 components ready');
   await expect(page.getByRole('link', { name: 'Use in Video OS' })).toHaveAttribute('href', `/?identityId=${draft.id}`);
   expect(mock.calls.some(call => call.endpoint === 'identities' && call.body.action === 'refresh')).toBe(true);
 });
@@ -1944,6 +1953,10 @@ test('partial provider failure retries only the failed component and archive rem
   const failed = { ...draft, overallStatus: 'PARTIAL_FAILURE', avatarStatus: 'READY', voiceStatus: 'FAILED', voiceFailure: { code: 'PROVIDER_REJECTED', message: 'This voice could not be created.' } };
   const mock = await mockApp(page, { providerEnabled: true, initialIdentities: [failed] });
   await page.goto('/identity.html');
+  const progress = page.getByRole('progressbar', { name: 'Presenter creation progress' });
+  await expect(progress).toHaveAttribute('value', '1');
+  await expect(progress).toHaveAttribute('aria-valuetext', '1 of 2 components ready');
+  await expect(page.getByRole('link', { name: 'Use in Video OS' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Retry voice' }).click();
   expect(mock.calls.some(call => call.endpoint === 'identities' && call.body.action === 'retry' && call.body.component === 'voice')).toBe(true);
   page.on('dialog', dialog => dialog.accept());
