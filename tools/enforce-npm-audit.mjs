@@ -48,6 +48,19 @@ export const ACCEPTED_ADVISORIES = [
     package: 'undici',
     reason: 'Cross-user information disclosure via degenerate Cache-Control directives. Exploitable when an app both makes outbound requests to attacker-influenced hosts and shares an undici cache across users; this app’s outbound fetches go only to fixed first-party endpoints (Stripe, HeyGen, Resend, Google), never attacker-supplied hosts or cache directives.',
   },
+  // Verified 2026-12-14: `npm audit fix` (semver-safe only) cleared the
+  // previously-blocking ws/cross-spawn advisories (72 -> 60 total
+  // vulnerabilities, no breaking changes). This one remaining high advisory
+  // is pinned to vercel@59's bundled path-to-regexp@8.3.0 and only clears
+  // via `npm audit fix --force` installing vercel@69 -- the same breaking
+  // major-version jump the 2026-09-19 note above already found regresses
+  // the vulnerability count. Not revalidated today; revisit alongside that
+  // note once `vercel`/`workflow` cut a stable release on a patched tree.
+  {
+    id: 'GHSA-j3q9-mxjg-w52f',
+    package: 'path-to-regexp',
+    reason: 'DoS via sequential optional groups in route-pattern compilation. This copy of path-to-regexp is pulled in solely by the bundled `vercel` CLI (its backends/express/hono adapters) and by `workflow`\'s own CLI dev server (`@workflow/web`); neither is imported by, nor reachable from, this app\'s own request-handling code (no `express`/`path-to-regexp` import anywhere in api/, routes/, lib/, or server/) -- it only ever compiles this repo\'s own fixed route tables at build/dev time, never attacker-supplied route patterns.',
+  },
 ];
 
 function normalizeVia(via) {
