@@ -112,6 +112,10 @@ brand-assets/**/*.[Oo][Gg][Gg]
 *.[Ww][Oo][Ff][Ff]
 *.[Ww][Oo][Ff][Ff]2
 !tests/fixtures/fonts/ofl-test-bold.ttf
+# Geist Bold, SIL OFL 1.1 (license alongside it) -- needed by the live LUXIFY
+# finishing overlay's ffmpeg drawtext pass, which requires a real font file
+# bundled with the deployed app rather than an operator-local asset.
+!public/assets/fonts/geist-bold.ttf
 !public/assets/studio/geist-latin.woff2
 # Production inputs that hold personal data or paid outputs never go in git.
 [Vv]ideo_[Pp]roductions/**/[Cc][Oo][Nn][Ss][Ee][Nn][Tt]*.[Jj][Ss][Oo][Nn]
