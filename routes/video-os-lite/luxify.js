@@ -8,7 +8,6 @@ import { consumeRateLimit, requirePersistedRenderAuthorization } from '../../db/
 import { luxifyRepository } from '../../db/luxify-repository.js';
 import { resolveDatabaseLuxifyEligibility } from '../../db/luxify-consent-repository.js';
 import { providerCreationActivationStatus } from '../../db/provider-reconciliation-repository.js';
-import { assertFreshHeygenSpaceBinding, resolveFreshHeygenSpaceBinding } from '../../db/heygen-space-binding-repository.js';
 import {
   LUXIFY_ASPECT_RATIOS,
   LUXIFY_CONTRACT_VERSION,
@@ -180,7 +179,7 @@ async function stagedProviderQualified(accountId, env, { loadRetainedMarker, res
     || !accountId || String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() !== accountId) return false;
   try {
     if (!await loadRetainedMarker()) return false;
-    const binding = assertStagedBinding(await resolveStagedBinding({ accountId }));
+    const binding = await assertStagedBinding(await resolveStagedBinding({ accountId }));
     return binding?.provider === 'heygen' && binding.scopeType === 'space'
       && binding.environment === 'production' && binding.projectId === LUXIFY_APPLICATION_PROJECT_ID
       && binding.applicationAccountId === accountId;
@@ -196,8 +195,8 @@ export async function defaultLuxifyRuntimePreflight({
   loadQualificationEvidence = loadPinnedHeygenSpaceAnchorProjection,
   assertQualificationEvidence = assertPinnedHeygenSpaceAnchorProjection,
   loadRetainedMarker = loadPinnedHeygenSpaceMarkerManifest,
-  resolveStagedBinding = resolveFreshHeygenSpaceBinding,
-  assertStagedBinding = assertFreshHeygenSpaceBinding,
+  resolveStagedBinding = async input => (await import('../../db/heygen-space-binding-repository.js')).resolveFreshHeygenSpaceBinding(input),
+  assertStagedBinding = async binding => (await import('../../db/heygen-space-binding-repository.js')).assertFreshHeygenSpaceBinding(binding),
 } = {}) {
   const reasons = [];
   const credential = configuredCredential(env);
@@ -335,7 +334,8 @@ async function capabilityFor(accountId, { env, runtimePreflight, authorizePremiu
 }
 
 function assertConfiguredResolution(resolution, environment) {
-  if (!configuredLuxifyResolutions(environment).includes(resolution)) {
+  const configured = configuredLuxifyResolutions(environment);
+  if (configured.length === 1 && resolution !== configured[0]) {
     throw routeError('luxify_resolution_unavailable', 'LUXIFY resolution is unavailable.', 400);
   }
 }
