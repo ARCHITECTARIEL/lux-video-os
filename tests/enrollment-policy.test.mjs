@@ -126,6 +126,21 @@ test('private canary boundary rejects historical enrollment records and missing 
   assert.equal(enrollmentCanaryStartedAt({ VERCEL_ENV: 'preview' }), null);
 });
 
+test('retry is offered only for a retryable failure that still has an attempt left', () => {
+  const failed = (failureCode, attemptCount) => ({
+    id: 'enrollment', status: ENROLLMENT_STATUSES.FAILED, stateVersion: 2, displayName: 'Owner',
+    failureCode, failureMessage: 'Could not read the video.', attemptCount,
+    sourceMetadata: {}, createdAt: 'now', updatedAt: 'now',
+  });
+  const inspected = enrollmentDto(failed('MEDIA_INSPECTION_FAILED', 1));
+  assert.equal(inspected.retry, null);
+  assert.equal(inspected.failure.retryable, false);
+  assert.deepEqual(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 1)).retry, { allowed: true, action: 'retry' });
+  assert.equal(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 1)).failure.retryable, true);
+  assert.equal(enrollmentDto(failed('FFMPEG_UNAVAILABLE', 3)).retry, null);
+  assert.equal(enrollmentDto(failed('PERSISTENCE', 2)).retry.allowed, true);
+});
+
 test('terminal cleanup policy preserves retryable failures until retry or TTL expiry', () => {
   assert.equal(enrollmentNeedsTerminalCleanup({ status: ENROLLMENT_STATUSES.FAILED, attemptCount: 1, failureCode: 'PERSISTENCE' }), false);
   assert.equal(enrollmentNeedsTerminalCleanup({ status: ENROLLMENT_STATUSES.FAILED, attemptCount: 3, failureCode: 'PERSISTENCE' }), true);
@@ -154,6 +169,25 @@ test('transport and DTO expose only the browser contract', () => {
   });
   assert.equal(dto.sourceVideo.sha256, 'a'.repeat(64));
   for (const secret of ['video-os/enrollment-sources', 'etag', 'secret-op', 'account']) assert.equal(JSON.stringify(dto).includes(secret), false);
+});
+
+test('staged enrollment binds browser requests and upload callbacks to the generated deployment', () => {
+  const host = 'video-os-fixture-team.vercel.app';
+  const env = {
+    VIDEO_OS_STAGING_ENROLLMENT: 'true', VERCEL_ENV: 'production',
+    VERCEL_URL: host, VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example',
+    VIDEO_OS_PHONE_VIDEO_ENROLLMENT_ENABLED: 'true', VIDEO_OS_ENROLLMENT_CANARY_ACCOUNT_ID: 'owner-account',
+    VIDEO_OS_ENROLLMENT_CANARY_STARTED_AT: '2026-12-14T18:00:00Z',
+    VIDEO_OS_ENROLLMENT_BLOB_STORE_ID: 'store123', BLOB_READ_WRITE_TOKEN: 'vercel_blob_rw_store123_test',
+  };
+  const stage = `https://${host}`;
+  const headers = { host, origin: stage, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' };
+  assert.equal(assertEnrollmentCapability(env).publicOrigin, stage);
+  assert.equal(validateEnrollmentTransport({ headers }, env), true);
+  assert.throws(() => validateEnrollmentTransport({ headers: { ...headers, origin: env.VIDEO_OS_PUBLIC_ORIGIN } }, env), { statusCode: 403 });
+  assert.throws(() => validateEnrollmentTransport({ headers: { ...headers, host: 'video.example' } }, env), { statusCode: 403 });
+  assert.throws(() => assertEnrollmentCapability({ ...env, VERCEL_URL: 'unexpected.example' }), { statusCode: 503 });
+  assert.equal(assertEnrollmentCapability({ ...env, VIDEO_OS_STAGING_ENROLLMENT: '' }).publicOrigin, env.VIDEO_OS_PUBLIC_ORIGIN);
 });
 
 test('private-store proof uses noncustomer bytes, anonymous denial, conditional cleanup and token-scoped cache', async () => {
