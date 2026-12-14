@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { validateTarget, assertMigrationRows, verifyConnectedDatabase, schemaDigest, migrationPlan, loadTargetManifest, loadSchemaLock } from '../tools/check-migrations.mjs';
@@ -165,6 +165,34 @@ test('repository plan accounts for every migration and only LF/CRLF source encod
   ]);
   assert.ok(actual.migrations.every(entry => entry.hashes.length >= 1 && entry.hashes.length <= 2));
 });
+function reviewedUrl(target, host = target.hosts[0]) {
+  return `postgresql://${encodeURIComponent(target.roles[0])}:synthetic@${host}:${target.port}/${encodeURIComponent(target.database)}?sslmode=require`;
+}
+
+test('pinned preview/default is distinct from the verification database and production main', () => {
+  const preview = JSON.parse(readFileSync(new URL('../config/database-target.preview.json', import.meta.url), 'utf8'));
+  const verification = JSON.parse(readFileSync(new URL('../config/database-target.verification.json', import.meta.url), 'utf8'));
+  const production = JSON.parse(readFileSync(new URL('../config/database-target.production.json', import.meta.url), 'utf8'));
+  assert.equal(preview.environment, 'preview');
+  assert.equal(preview.branchId, 'br-dry-poetry-awcdvw83');
+  assert.equal(preview.parentBranchId, production.branchId);
+  assert.equal(preview.database, 'neondb');
+  assert.equal(preview.isDefault, false);
+  for (const host of preview.hosts) {
+    const accepted = validateTarget(reviewedUrl(preview, host), preview, 'preview');
+    assert.equal(accepted.endpoint, host);
+    assert.equal(accepted.database, preview.database);
+    assert.equal(accepted.role, preview.roles[0]);
+    assert.equal(accepted.port, preview.port);
+    assert.equal(production.hosts.includes(host), false);
+    assert.equal(verification.hosts.includes(host), false);
+  }
+  assert.throws(() => validateTarget(reviewedUrl(verification), preview, 'preview'), { code: 'DATABASE_TARGET_MISMATCH' });
+  assert.throws(() => validateTarget(reviewedUrl(production), preview, 'preview'), { code: 'DATABASE_TARGET_MISMATCH' });
+  assert.throws(() => validateTarget(reviewedUrl(preview), verification, 'verification'), { code: 'DATABASE_TARGET_MISMATCH' });
+  assert.throws(() => validateTarget(reviewedUrl(preview), production, 'production'), { code: 'DATABASE_TARGET_MISMATCH' });
+});
+
 test('unreachable reviewed target fails with no credentials in CLI output', () => {
   const directory = mkdtempSync(join(tmpdir(), 'migration-gate-test-'));
   try {

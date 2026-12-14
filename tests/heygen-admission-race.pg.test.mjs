@@ -107,6 +107,7 @@ async function runRaceChild() {
       // credential. No real key or production anchor is loaded by this test.
       loadVerifiedHeygenSpaceAnchor: async () => ({ credentialKeyFingerprint }),
       loadPinnedHeygenSpaceAnchorProjection: async () => ({ credentialKeyFingerprint }),
+      loadPinnedHeygenSpaceMarkerManifest: async () => null,
       qualifyHeygenCredential: async () => ({}), validateFreshHeygenQualification: () => proof,
       assertFreshHeygenSpaceProof: value => { assert.equal(value, proof); return value; },
       assertFreshHeygenBootstrapProof: value => { assert.equal(value, proof); return value; },

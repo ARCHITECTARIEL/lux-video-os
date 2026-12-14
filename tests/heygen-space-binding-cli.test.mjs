@@ -58,6 +58,27 @@ test('CLI suppresses database/provider error payloads and rejects unsafe status'
   assert.equal(unsafe.exitCode, 1); assert.equal(unsafe.output, '');
 });
 
+test('preview bootstrap does not require production confirmation', async () => {
+  const branded = {};
+  const result = await run(
+    ['bootstrap', '--environment', 'preview', '--account-id', accountId, '--private-evidence-dir', privateDir],
+    {
+      bootstrapVerifiedHeygenSpaceBinding: async input => {
+        assert.equal(process.env.VIDEO_OS_SPACE_BINDING_ENVIRONMENT, 'preview');
+        assert.equal(process.env.VIDEO_OS_PRODUCTION_BINDING_CONFIRMED, undefined);
+        assert.deepEqual(input, { accountId, privateEvidenceDir: privateDir });
+        return branded;
+      },
+      safeHeygenSpaceBindingStatus: binding => {
+        assert.equal(binding, branded);
+        return { scopeType: 'space', environment: 'preview', runtimeActivation: false, verified: true };
+      },
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.loads, 1);
+});
+
 test('production bootstrap requires --owner-authorized and wires the confirmation phrase through to the repository', async () => {
   const withoutFlag = await run(
     ['bootstrap', '--environment', 'production', '--account-id', accountId, '--private-evidence-dir', privateDir],

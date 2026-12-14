@@ -127,6 +127,7 @@ test('isolated live DB: Standard entitlement reserves HeyGen with Standard bindi
     }),
     loadVerifiedHeygenSpaceAnchor: async () => ({ credentialKeyFingerprint: fixtureCredentialFingerprint }),
     loadPinnedHeygenSpaceAnchorProjection: async () => ({ credentialKeyFingerprint: fixtureCredentialFingerprint }),
+    loadPinnedHeygenSpaceMarkerManifest: async () => null,
     qualifyHeygenCredential: async () => ({}), validateFreshHeygenQualification: () => fixtureProof,
     assertFreshHeygenSpaceProof: proof => { assert.equal(proofBrand.has(proof), true); return proof; },
     assertFreshHeygenBootstrapProof: proof => { assert.equal(proofBrand.has(proof), true); return proof; },

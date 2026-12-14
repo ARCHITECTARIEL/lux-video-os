@@ -63,7 +63,7 @@ export async function loadTargetManifest(targetPath, options = {}) {
   if (options.requiredEnvironment && target.environment !== options.requiredEnvironment) {
     throw fail('TARGET_ENVIRONMENT_MISMATCH', 'Target manifest environment does not match the requested build.');
   }
-  let targetManifestBinding = 'verification-manifest';
+  let targetManifestBinding = target.environment === 'preview' ? 'preview-manifest' : 'verification-manifest';
   if (target.environment === 'production') {
     const canonicalPath = resolve(options.canonicalProductionPath || canonicalProductionTarget);
     if (resolvedPath === canonicalPath) {
@@ -111,7 +111,7 @@ export async function loadSchemaLock(targetPath, target, options = {}) {
 
 export function validateTarget(connectionString, target, requiredEnvironment) {
   if (!connectionString) throw fail('DATABASE_URL_REQUIRED', 'A database URL is required for live verification.');
-  if (!target || target.version !== 1 || !['production', 'verification'].includes(target.environment)
+  if (!target || target.version !== 1 || !['production', 'preview', 'verification'].includes(target.environment)
     || !target.projectId || !target.branchId || !Array.isArray(target.hosts) || !target.hosts.length
     || !target.database || !Array.isArray(target.roles) || !target.roles.length) throw fail('TARGET_MANIFEST_REQUIRED', 'A reviewed nonsecret database target manifest is required.');
   if (requiredEnvironment && target.environment !== requiredEnvironment) throw fail('TARGET_ENVIRONMENT_MISMATCH', 'Target manifest environment does not match the requested build.');
