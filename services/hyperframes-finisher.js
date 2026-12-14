@@ -11,7 +11,7 @@ export function hyperframesComposition(sourceDurationMs) {
     .replace(/\b(\d+(?:\.\d+)?)s(?=[\s;])/g, (_match, value) => `${scale(value)}s`);
 }
 
-export const HYPERFRAMES_VERSION = '0.7.64';
+export const HYPERFRAMES_VERSION = '0.9.8';
 export const HYPERFRAMES_COMPOSITION_ID = 'lux-marketing-proof';
 export const HYPERFRAMES_SANDBOX_VCPUS = 4;
 export const HYPERFRAMES_SANDBOX_TIMEOUT_MS = 10 * 60 * 1000;

@@ -43,7 +43,7 @@ test('HyperFrames selection is explicit and fail-closed', () => {
 });
 
 test('operator-only HyperFrames proof configuration remains pinned and bounded', () => {
-  assert.equal(HYPERFRAMES_VERSION, '0.7.64');
+  assert.equal(HYPERFRAMES_VERSION, '0.9.8');
   const options = sandboxCreateOptions('snap-proof');
   assert.deepEqual(options.source, { type: 'snapshot', snapshotId: 'snap-proof' });
   assert.equal(options.resources.vcpus, HYPERFRAMES_SANDBOX_VCPUS);
