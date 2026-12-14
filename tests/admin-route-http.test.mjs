@@ -12,13 +12,17 @@ import ffmpegPath from 'ffmpeg-static';
 import { finalOutputPath } from '../lib/video-os-output-acceptance.js';
 import { eq } from 'drizzle-orm';
 import { assertDatabaseConfigured, database } from '../db/client.js';
-import { addUploadMediaAsset, claimWorkflowStart, ensureAccount, finalizeReadyJob, getJob, markJobFailedAndRelease, reserveRender, transitionJob } from '../db/repositories.js';
+import { addUploadMediaAsset, claimWorkflowStart, createIdentityDraft, ensureAccount, finalizeReadyJob, getJob, markJobFailedAndRelease, recordIdentityConsent, reserveRender, saveStandardProject, transitionJob } from '../db/repositories.js';
 import { entitlements, users } from '../db/schema.js';
 import adminHandler from '../routes/video-os-lite/admin.js';
 import { createAdminHandler } from '../routes/video-os-lite/admin.js';
 import { makeSession } from '../lib/video-os-account.js';
 import { getPrivateBlob, PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob } from '../lib/video-os-private-blob.js';
 import { isTesterAccountId } from '../lib/video-os-testers.js';
+import { standardNarrationRepository } from '../db/standard-narration-repository.js';
+import { accountHash } from '../lib/video-os-security.js';
+import { IDENTITY_CONSENT_POLICY_VERSION } from '../lib/video-os-identity-policy.js';
+import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
 
 let dbAvailable = true;
 try {
@@ -234,6 +238,29 @@ test(
       await adminHandler(request({ url: '/api/video-os-lite/admin?operation=accounts', cookie: adminCookie }), res);
       assert.equal(res.statusCode, 200);
       assert.ok(res.body.accounts.some((account) => account.accountId === accountId));
+    });
+
+    await t.test('operation=accounts with a search param finds the account by email substring or exact ID, and excludes it when the term matches neither', async () => {
+      const searchAccountId = `test-admin-route-search-${crypto.randomUUID()}`;
+      const searchEmail = `support-lookup-${crypto.randomUUID().slice(0, 8)}@example.invalid`;
+      await ensureAccount({ accountId: searchAccountId, email: searchEmail, name: 'Admin Search Test', initialCredits: 10 });
+      t.after(async () => { await database().delete(users).where(eq(users.id, searchAccountId)).catch(() => {}); });
+
+      const byEmailSubstring = response();
+      await adminHandler(request({ url: `/api/video-os-lite/admin?operation=accounts&search=${encodeURIComponent(searchEmail.slice(0, 20))}`, cookie: adminCookie }), byEmailSubstring);
+      assert.equal(byEmailSubstring.statusCode, 200);
+      assert.ok(byEmailSubstring.body.accounts.some((account) => account.accountId === searchAccountId), 'a partial, case-sensitive-irrelevant email match must find the account');
+      assert.ok(!byEmailSubstring.body.accounts.some((account) => account.accountId === accountId), 'an unrelated account must not match this search term');
+
+      const byExactId = response();
+      await adminHandler(request({ url: `/api/video-os-lite/admin?operation=accounts&search=${searchAccountId}`, cookie: adminCookie }), byExactId);
+      assert.equal(byExactId.statusCode, 200);
+      assert.ok(byExactId.body.accounts.some((account) => account.accountId === searchAccountId), 'an exact account-ID search must find the account even if it is not UUID-shaped');
+
+      const noMatch = response();
+      await adminHandler(request({ url: '/api/video-os-lite/admin?operation=accounts&search=no-such-customer-exists-anywhere', cookie: adminCookie }), noMatch);
+      assert.equal(noMatch.statusCode, 200);
+      assert.deepEqual(noMatch.body.accounts, []);
     });
 
     await t.test('operation=job-events returns the real event timeline', async () => {
@@ -596,14 +623,6 @@ test(
       }
     });
 
-    const sadtalkerJobId = `job-admin-video-sadtalker-test-${crypto.randomUUID()}`;
-    await t.test('POST operation=retry-job rejects a sadtalker job (Standard tier retry is not supported yet)', async () => {
-      await reserveRender({ jobId: sadtalkerJobId, accountId, idempotencyKey: crypto.randomUUID(), correlationId: 'corr-admin-video-sadtalker-test', provider: 'sadtalker', title: 'Sadtalker Retry Test', format: 'vertical', costCredits: 10, input: {} });
-      const res = response();
-      await adminHandler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId: sadtalkerJobId }, cookie: adminCookie }), res);
-      assert.equal(res.statusCode, 409);
-    });
-
     await t.test('POST operation=delete-video removes the blob and marks videoDeletedAt, and the video stream then 410s', async () => {
       const res = response();
       await adminHandler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=delete-video', body: { jobId: heygenJobId }, cookie: adminCookie }), res);
@@ -622,6 +641,110 @@ test(
       const res = response();
       await adminHandler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=delete-video', body: { jobId: 'job-does-not-exist' }, cookie: adminCookie }), res);
       assert.equal(res.statusCode, 404);
+    });
+  },
+);
+
+// Deliberately a separate top-level test, not nested in the HeyGen video/blob
+// test above: Standard-tier retry needs no provider binding at all, so it
+// shouldn't be entangled with HeyGen-specific setup that can fail for
+// unrelated reasons (e.g. a missing verified space binding).
+test(
+  'admin console: retry-job on Standard (sadtalker) jobs',
+  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  async (t) => {
+    const originalSecret = process.env.VIDEO_OS_SESSION_SECRET;
+    if (!originalSecret) process.env.VIDEO_OS_SESSION_SECRET = 'admin-route-http-test-secret-with-adequate-length';
+    const adminCookie = makeSession('admin', 'owner@example.invalid', 60 * 60);
+    const accountId = `test-admin-sadtalker-retry-${crypto.randomUUID()}`;
+    t.after(async () => {
+      await database().delete(users).where(eq(users.id, accountId)).catch(() => {});
+      if (originalSecret === undefined) delete process.env.VIDEO_OS_SESSION_SECRET;
+    });
+    await ensureAccount({ accountId, email: null, name: 'Admin Sadtalker Retry Test', initialCredits: 200 });
+    await database().insert(entitlements).values(['standardRendering', 'liveRendering'].map(entitlementKey => ({ accountId, entitlementKey, enabled: true, sourceType: 'test_fixture' })));
+
+    await t.test('POST operation=retry-job on a failed sadtalker job issues a fresh quote and reserves a new job, going through the same consent/quote repository a real resubmission would', async () => {
+      process.env.VIDEO_OS_STANDARD_NARRATION_SCHEMA_READY = 'true';
+      process.env.VIDEO_OS_STANDARD_NARRATION_POLICY_APPROVED = 'true';
+      process.env.VIDEO_OS_STANDARD_NARRATION_PRICING_APPROVED = 'true';
+      process.env.VIDEO_OS_STANDARD_RENDER_ENABLED = 'true';
+      const hash = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+      const prefix = `video-os/uploads/${accountHash(accountId)}`;
+      async function uploadAsset({ id, buffer, contentType, kind, extra = {} }) {
+        const pathname = `${prefix}/${kind}-${id}${contentType === 'image/jpeg' ? '.jpg' : '.wav'}`;
+        await putPrivateBlob(PRIVATE_BLOB_CLASSIFICATIONS.CUSTOMER_UPLOAD, pathname, buffer, { contentType, addRandomSuffix: false, allowOverwrite: true });
+        return addUploadMediaAsset({ id, accountId, kind, privatePathname: pathname, contentType, bytes: buffer.length, sha256: hash(buffer), ...extra });
+      }
+      const sadtalkerDirectory = await mkdtemp(join(tmpdir(), 'admin-sadtalker-retry-'));
+      t.after(() => rm(sadtalkerDirectory, { recursive: true, force: true }));
+      const portraitPath = join(sadtalkerDirectory, 'portrait.jpg');
+      const narrationPath = join(sadtalkerDirectory, 'narration.wav');
+      const identityVoicePath = join(sadtalkerDirectory, 'identity-voice.wav');
+      for (const args of [
+        ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=512x512', '-frames:v', '1', portraitPath],
+        ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', narrationPath],
+        ['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=6', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', identityVoicePath],
+      ]) {
+        const generated = spawnSync(ffmpegPath, args, { timeout: 30000, encoding: 'utf8', windowsHide: true });
+        assert.equal(generated.status, 0, generated.stderr);
+      }
+      const portraitAssetId = crypto.randomUUID();
+      const identityVoiceAssetId = crypto.randomUUID();
+      const narrationAssetId = crypto.randomUUID();
+      await uploadAsset({ id: portraitAssetId, buffer: await readFile(portraitPath), contentType: 'image/jpeg', kind: 'identity-photo-source', extra: { widthPx: 512, heightPx: 512 } });
+      await uploadAsset({ id: identityVoiceAssetId, buffer: await readFile(identityVoicePath), contentType: 'audio/wav', kind: 'identity-voice-source', extra: { durationMs: 6000 } });
+      await uploadAsset({ id: narrationAssetId, buffer: await readFile(narrationPath), contentType: 'audio/wav', kind: 'identity-voice-source', extra: { durationMs: 3000 } });
+
+      const identity = await createIdentityDraft({ accountId, displayName: 'Admin Sadtalker Retry Presenter', sourcePhotoAssetId: portraitAssetId, sourceVoiceAssetId: identityVoiceAssetId });
+      await recordIdentityConsent({
+        accountId, identityId: identity.id, policyVersion: IDENTITY_CONSENT_POLICY_VERSION,
+        faceAuthorization: true, voiceAuthorization: true, providerProcessingAuthorization: true, archiveDeleteAcknowledgment: true,
+      });
+      const project = await saveStandardProject({ accountId, title: 'Admin Sadtalker Retry Test', identityId: identity.id, narrationAudioAssetId: narrationAssetId });
+      const consent = await standardNarrationRepository.grantConsent(accountId, accountId, {
+        idempotencyKey: crypto.randomUUID(), projectId: project.id, identityId: identity.id, audioAssetId: narrationAssetId,
+        policyVersion: STANDARD_NARRATION_POLICY_VERSION, consent: true,
+      });
+      const quote = await standardNarrationRepository.createQuote(accountId, accountId, {
+        projectId: project.id, identityId: identity.id, audioAssetId: narrationAssetId, narrationConsentId: consent.id, format: 'vertical',
+      });
+      const sadtalkerJobId = `job-admin-sadtalker-retry-${crypto.randomUUID()}`;
+      const originalInput = {
+        contractVersion: STANDARD_CONTRACT_VERSION, quoteId: quote.id, narrationConsentId: consent.id,
+        projectId: project.id, identityId: identity.id, audioReference: { assetId: narrationAssetId }, initiatingUser: accountId,
+      };
+      await standardNarrationRepository.reserveRender({
+        jobId: sadtalkerJobId, accountId, idempotencyKey: crypto.randomUUID(), correlationId: 'corr-admin-sadtalker-retry',
+        title: 'Admin Sadtalker Retry Test', format: 'vertical', input: originalInput,
+      });
+      await markJobFailedAndRelease(sadtalkerJobId, 'PROVIDER_SUBMIT', 'Simulated for admin sadtalker retry test.');
+
+      const originalMode = process.env.WORKFLOW_DISPATCH_MODE;
+      process.env.WORKFLOW_DISPATCH_MODE = 'worker'; // avoid a real Vercel Workflow dispatch in this test
+      try {
+        const before = await database().query.creditAccounts.findFirst({ where: (table, { eq: equals }) => equals(table.accountId, accountId) });
+        const res = response();
+        await adminHandler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId: sadtalkerJobId }, cookie: adminCookie }), res);
+        assert.equal(res.statusCode, 200);
+        assert.notEqual(res.body.job.id, sadtalkerJobId, 'retry must create a new job, not mutate the original');
+        assert.equal(res.body.job.provider, 'sadtalker');
+        assert.notEqual(res.body.job.input.quoteId, quote.id, 'retry must consume a fresh quote, not replay the already-consumed original');
+
+        const after = await database().query.creditAccounts.findFirst({ where: (table, { eq: equals }) => equals(table.accountId, accountId) });
+        assert.equal(after.reserved - before.reserved, STANDARD_NARRATION_CREDITS, 'the retry must reserve credits normally, same as a customer-initiated render');
+      } finally {
+        if (originalMode === undefined) delete process.env.WORKFLOW_DISPATCH_MODE;
+        else process.env.WORKFLOW_DISPATCH_MODE = originalMode;
+      }
+    });
+
+    await t.test('POST operation=retry-job rejects a sadtalker job with no real narration binding (e.g. a corrupted/legacy row)', async () => {
+      const malformedJobId = `job-admin-sadtalker-malformed-${crypto.randomUUID()}`;
+      await reserveRender({ jobId: malformedJobId, accountId, idempotencyKey: crypto.randomUUID(), correlationId: 'corr-admin-sadtalker-malformed', provider: 'sadtalker', title: 'Malformed Sadtalker Job', format: 'vertical', costCredits: 10, input: {} });
+      const res = response();
+      await adminHandler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId: malformedJobId }, cookie: adminCookie }), res);
+      assert.equal(res.statusCode, 409);
     });
   },
 );

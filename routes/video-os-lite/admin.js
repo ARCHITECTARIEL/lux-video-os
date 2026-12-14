@@ -19,6 +19,7 @@ import { handleCanaryScopeDiagnostic } from '../../lib/canary-scope-diagnostic.j
 import { reconcileStripePayments } from '../../lib/video-os-stripe-reconciliation.js';
 import { runWatchdogSweep } from '../../lib/video-os-watchdog.js';
 import { ADMIN_ACTOR_TYPES, deferAdminResponse } from '../../lib/admin-request-audit.js';
+import { standardNarrationRepository } from '../../db/standard-narration-repository.js';
 
 export function adminActorType(req, env = process.env) {
   const token = String(env.VIDEO_OS_ADMIN_TOKEN || '').trim();
@@ -337,7 +338,10 @@ async function handleGet(req, res, operation, url) {
   if (operation === 'overview') return send(res, 200, { ok: true, overview: await getAdminOverview() });
   if (operation === 'attention') return send(res, 200, { ok: true, jobs: await listFailedOrStuckJobs(200) });
   if (operation === 'testers') return send(res, 200, { ok: true, testers: await listAdminTesters() });
-  if (operation === 'accounts') return send(res, 200, { ok: true, accounts: await listRecentAccounts(200) });
+  if (operation === 'accounts') {
+    const search = boundedQueryText(url.searchParams.get('search'), 'search', 160);
+    return send(res, 200, { ok: true, accounts: await listRecentAccounts(200, search) });
+  }
   if (operation === 'credit-ledger') return send(res, 200, { ok: true, transactions: await listRecentCreditTransactions(200) });
   if (operation === 'stripe-events') return send(res, 200, { ok: true, events: await listRecentStripeEvents(200) });
   if (operation === 'activity') {
@@ -392,28 +396,59 @@ async function handleDeleteVideo(jobId) {
 // already-validated request again," which is what customer support
 // actually needs this for.
 //
-// Restricted to heygen jobs. A sadtalker (Standard tier) job's `input` is a
-// canonical narration payload produced by consuming a one-time-use
-// standardNarrationQuotes row tied to an active narration consent record
-// (see db/standard-narration-repository.js) -- the generic reserveRender()
-// used below has no idea about that quote/consent system, so replaying a
-// sadtalker job through it would create a render with no matching consent
-// reservation. Standard-tier retry needs its own admin action later.
+// A sadtalker (Standard tier) job's `input` is a canonical narration payload
+// produced by consuming a one-time-use standardNarrationQuotes row tied to an
+// active narration consent record (see db/standard-narration-repository.js).
+// The generic reserveRender() below has no idea about that quote/consent
+// system -- replaying a sadtalker job through it would create a render with
+// no matching consent reservation. Standard-tier retry goes through the same
+// repository a real customer resubmission uses instead: issue a fresh quote
+// (which re-validates the consent is still active, the sources still match,
+// and entitlement still holds -- exactly the same checks a client resubmit
+// would hit, not a bypass of them), then reserve against that fresh quote.
+async function handleRetryStandardJob(job) {
+  const binding = job.input || {};
+  const audioAssetId = binding.audioReference?.assetId;
+  if (!binding.projectId || !binding.identityId || !audioAssetId || !binding.narrationConsentId || !binding.initiatingUser) {
+    throw Object.assign(new Error('Standard job is missing the binding fields a retry needs.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+  }
+  const quote = await standardNarrationRepository.createQuote(job.accountId, binding.initiatingUser, {
+    projectId: binding.projectId, identityId: binding.identityId, audioAssetId, narrationConsentId: binding.narrationConsentId, format: job.format,
+  });
+  const reserved = await standardNarrationRepository.reserveRender({
+    jobId: `job-${crypto.randomUUID()}`, accountId: job.accountId, idempotencyKey: crypto.randomUUID(),
+    correlationId: `admin-retry-${job.id}`, title: job.title, format: job.format,
+    input: {
+      contractVersion: quote.contractVersion, quoteId: quote.id, narrationConsentId: binding.narrationConsentId,
+      projectId: binding.projectId, identityId: binding.identityId, audioReference: { assetId: audioAssetId },
+      initiatingUser: binding.initiatingUser,
+    },
+  });
+  return reserved.job;
+}
+
+// "Retry" means "run this exact, already-validated request again," which is
+// what customer support actually needs this for.
 async function handleRetryJob(jobId) {
   const job = await getJob(jobId);
   if (!job) return null;
-  if (job.provider !== 'heygen') {
-    throw Object.assign(new Error('Retry is only supported for HeyGen (Premium) jobs right now.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+  let reservedJob;
+  if (job.provider === 'sadtalker') {
+    reservedJob = await handleRetryStandardJob(job);
+  } else if (job.provider === 'heygen') {
+    const newJobId = `job-${crypto.randomUUID()}`;
+    const reserved = await reserveRender({
+      jobId: newJobId, accountId: job.accountId, idempotencyKey: crypto.randomUUID(),
+      correlationId: `admin-retry-${job.id}`, provider: job.provider, title: job.title,
+      format: job.format, costCredits: job.costCredits, input: job.input,
+    });
+    reservedJob = reserved.job;
+  } else {
+    throw Object.assign(new Error('Retry is only supported for HeyGen (Premium) and Standard jobs right now.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
   }
-  const newJobId = `job-${crypto.randomUUID()}`;
-  const reserved = await reserveRender({
-    jobId: newJobId, accountId: job.accountId, idempotencyKey: crypto.randomUUID(),
-    correlationId: `admin-retry-${job.id}`, provider: job.provider, title: job.title,
-    format: job.format, costCredits: job.costCredits, input: job.input,
-  });
-  const claimed = await claimWorkflowStart(reserved.job.id);
-  if (claimed) await dispatchClaimedJob(reserved.job.id, job.provider);
-  return getJob(reserved.job.id);
+  const claimed = await claimWorkflowStart(reservedJob.id);
+  if (claimed) await dispatchClaimedJob(reservedJob.id, job.provider);
+  return getJob(reservedJob.id);
 }
 
 async function completeWatchdogSweep(deps, options) {
