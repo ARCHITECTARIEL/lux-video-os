@@ -117,6 +117,48 @@ export function disclosureBox(width, height) {
   return { x: x - pad, y: y - pad, w: Math.round(size * 0.7 * AI_DISCLOSURE_TEXT.length) + pad * 2, h: Math.round(size * 1.25) + pad * 2 };
 }
 
+// Converts a THEME_TOKENS color ('name', 'name@opacity', '0xRRGGBB' or
+// '0xRRGGBB@opacity') to ASS's &HAABBGGRR hex, same channel-order swap and
+// opacity-to-alpha convention as assColor() above, generalized to named colors.
+const NAMED_ASS_COLORS = { white: 'ffffff', black: '000000' };
+function ffmpegColorToAss(token) {
+  const [raw, opacityRaw] = String(token).split('@');
+  const hex = raw.startsWith('0x') ? raw.slice(2) : NAMED_ASS_COLORS[raw];
+  if (!hex) throw new Error(`Unsupported color token ${token} for ASS conversion.`);
+  const opacity = opacityRaw === undefined ? 1 : Number(opacityRaw);
+  const alpha = Math.round((1 - opacity) * 255).toString(16).padStart(2, '0');
+  return `&H${alpha}${hex.slice(4, 6)}${hex.slice(2, 4)}${hex.slice(0, 2)}`.toUpperCase();
+}
+
+// Drawtext-free disclosure plate for the live single-clip render path: the
+// bundled ffmpeg-static binary has no drawtext filter at all (see the
+// explicit FFMPEG_UNAVAILABLE check in luxify-local-pipeline.js, which is why
+// that local/offline tool requires an external --ffmpeg instead). The
+// `ass`/subtitles filter is backed by libass, which IS present in
+// ffmpeg-static, and -- via its `fontsdir` option -- can load a font by
+// family name straight from a directory with no system/fontconfig
+// installation required. BorderStyle=3 draws an opaque auto-fit box behind
+// the text (libass's equivalent of drawtext's box=1); \an7\pos anchors it at
+// the text's own top-left corner, matching disclosureBox()'s geometry above
+// so layout/overlap checks against that box stay valid for either renderer.
+export function disclosureAss({ fontFamily, width, height, theme, text, durationSeconds }) {
+  const t = themeTokens(theme);
+  const L = layout(width, height);
+  const { size, pad } = L.disclosure;
+  const x = Math.round(width * L.disclosure.x), y = Math.round(height * L.disclosure.y);
+  const primary = ffmpegColorToAss(t.text);
+  const back = ffmpegColorToAss(t.plate);
+  return [
+    '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${width}`, `PlayResY: ${height}`, 'WrapStyle: 2', 'ScaledBorderAndShadow: yes', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Disclosure,${fontFamily},${size},${primary},${primary},${back},${back},-1,0,0,0,100,100,0,0,3,${pad},0,1,0,0,0,0`,
+    '',
+    '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    `Dialogue: 0,${assTime(0)},${assTime(durationSeconds)},Disclosure,,0,0,0,,{\\an7\\pos(${x},${y})}${assText(text)}`,
+  ].join('\n');
+}
+
 // Corner bug: top-right (disclosure is bottom-left), hidden during the end card.
 export function bugFilter({ logoLabel, videoLabel, outLabel, width, height, opacity, until, windows = null }) {
   const L = layout(width, height);

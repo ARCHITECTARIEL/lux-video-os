@@ -41,9 +41,48 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Download retained CodeQL SARIF artifact
+        id: download1
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: codeql-sarif-${{ github.sha }}
-          path: codeql-enforced-results
+          path: codeql-download-1
+      - name: Wait for artifact availability before attempt 2
+        if: steps.download1.outcome == 'failure'
+        run: sleep 10
+      - name: Download retained CodeQL SARIF artifact
+        id: download2
+        if: steps.download1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: codeql-sarif-${{ github.sha }}
+          path: codeql-download-2
+      - name: Wait for artifact availability before attempt 3
+        if: steps.download2.outcome == 'failure'
+        run: sleep 30
+      - name: Download retained CodeQL SARIF artifact
+        id: download3
+        if: steps.download2.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        with:
+          name: codeql-sarif-${{ github.sha }}
+          path: codeql-download-3
+      - name: Select a complete download or fail closed
+        env:
+          FIRST: ${{ steps.download1.outcome }}
+          SECOND: ${{ steps.download2.outcome }}
+          THIRD: ${{ steps.download3.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$FIRST" == success ]]; then src=codeql-download-1
+          elif [[ "$SECOND" == success ]]; then src=codeql-download-2
+          elif [[ "$THIRD" == success ]]; then src=codeql-download-3
+          else exit 1
+          fi
+          for file in codeql-results/*.sarif; do
+            cmp "$file" "$src/$(basename "$file")"
+          done
+          mv "$src" codeql-enforced-results
       - name: Enforce retained CodeQL SARIF artifact
         run: node tools/enforce-codeql-sarif.mjs codeql-enforced-results

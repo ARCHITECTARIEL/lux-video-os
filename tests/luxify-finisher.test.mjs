@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 
 import {
@@ -17,6 +17,7 @@ import { PRIVATE_BLOB_CLASSIFICATIONS } from '../lib/video-os-private-blob.js';
 import { issueLuxifyQuote, safeLuxifyQuoteProof, verifyLuxifyQuote } from '../lib/luxify-quote.js';
 import { validateFinalMedia } from '../services/final-media-validation.js';
 import { finishLuxifyMedia } from '../services/luxify-finisher.js';
+import { disclosureBox } from '../services/luxify-local-overlays.js';
 
 const PROJECT = '11111111-1111-4111-8111-111111111111';
 const IDEMPOTENCY = '22222222-2222-4222-8222-222222222222';
@@ -108,6 +109,38 @@ function makeMedia(output, { audio = true } = {}) {
 async function downloadFixture(fixture, _sourceUrl, target) {
   await copyFile(fixture, target);
   return (await stat(target)).size;
+}
+
+const FINISHING_OVERLAY_ENV = 'VIDEO_OS_LUXIFY_FINISHING_OVERLAY_ENABLED';
+
+afterEach(() => {
+  delete process.env[FINISHING_OVERLAY_ENV];
+});
+
+function averageRgb(buffer, width, box) {
+  let r = 0, g = 0, b = 0, count = 0;
+  for (let y = Math.max(0, box.y); y < Math.min(box.y + box.h, buffer.length / (width * 3)); y += 1) {
+    for (let x = Math.max(0, box.x); x < Math.min(box.x + box.w, width); x += 1) {
+      const offset = (y * width + x) * 3;
+      r += buffer[offset]; g += buffer[offset + 1]; b += buffer[offset + 2];
+      count += 1;
+    }
+  }
+  if (!count) throw new Error('disclosure box sampling window is empty');
+  return { r: r / count, g: g / count, b: b / count };
+}
+
+function extractFrameRgb(input, atSeconds, width, height) {
+  return new Promise((resolve, reject) => {
+    const args = ['-y', '-ss', String(atSeconds), '-i', input, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, 'pipe:1'];
+    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks = [];
+    let stderr = '';
+    child.stdout.on('data', chunk => chunks.push(chunk));
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`frame extraction failed: ${stderr.slice(-400)}`)));
+  });
 }
 
 before(async () => {
@@ -228,6 +261,81 @@ test('non-LUXIFY jobs fail before download or storage', async () => {
     error => error.code === 'LUXIFY_JOB_BINDING_INVALID' && error.failureCategory === 'FINAL_MEDIA_VALIDATION',
   );
   assert.equal(calls, 0);
+});
+
+test('with the finishing-overlay flag off, output stays byte-identical (default behavior unchanged)', async () => {
+  const source = await readFile(validMedia);
+  let stored;
+  await finishLuxifyMedia(job, 'https://provider.invalid/luxify.mp4', {
+    downloadProviderMedia: (url, target) => downloadFixture(validMedia, url, target),
+    putPrivateBlob: async (_kind, pathname, body) => {
+      const chunks = [];
+      for await (const chunk of body) chunks.push(Buffer.from(chunk));
+      stored = Buffer.concat(chunks);
+      return { pathname, created: true };
+    },
+  });
+  assert.deepEqual(stored, source, 'flag-off path must remain byte-for-byte identical to today');
+});
+
+test('with the finishing-overlay flag on, the mandatory AI-disclosure label is burned in, full duration and exact dimensions preserved', async () => {
+  process.env[FINISHING_OVERLAY_ENV] = 'true';
+  let stored;
+  const workdir = await mkdtemp(join(tmpdir(), 'luxify-finisher-overlay-out-'));
+  try {
+    const artifact = await finishLuxifyMedia(job, 'https://provider.invalid/luxify.mp4', {
+      downloadProviderMedia: (url, target) => downloadFixture(validMedia, url, target),
+      putPrivateBlob: async (_kind, pathname, body) => {
+        const chunks = [];
+        for await (const chunk of body) chunks.push(Buffer.from(chunk));
+        stored = Buffer.concat(chunks);
+        return { pathname, created: true };
+      },
+    });
+
+    const source = await readFile(validMedia);
+    assert.notDeepEqual(stored, source, 'overlay-enabled output must differ from the raw provider bytes');
+    assert.equal(artifact.width, 1280, 'overlay pass must not change contracted width');
+    assert.equal(artifact.height, 720, 'overlay pass must not change contracted height');
+    assert.ok(Math.abs(artifact.durationMs - 4_000) <= 200, 'overlay pass must preserve the contracted duration');
+    assert.equal(artifact.acceptance.media.videoCodec, 'h264');
+    assert.equal(artifact.acceptance.media.audioCodec, 'aac');
+
+    // Confirm the disclosure plate actually rendered at its documented
+    // position: compare against a plain re-encode of the SAME source with no
+    // drawtext filter at all, isolating the overlay's effect from ordinary
+    // re-encode noise. The disclosure box must differ meaningfully between
+    // the two; a safe region far from the box (frame center) must not.
+    const { writeFile } = await import('node:fs/promises');
+    const overlayPath = join(workdir, 'overlay.mp4');
+    const plainPath = join(workdir, 'plain.mp4');
+    await writeFile(overlayPath, stored);
+    await new Promise((resolve, reject) => {
+      const child = spawn(ffmpegPath, ['-y', '-i', validMedia, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'copy', plainPath], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', c => { stderr += c; });
+      child.on('close', code => code === 0 ? resolve() : reject(new Error(`baseline re-encode failed: ${stderr.slice(-400)}`)));
+    });
+
+    const box = disclosureBox(1280, 720);
+    const sampleBox = { x: box.x + 4, y: box.y + 4, w: Math.max(1, box.w - 8), h: Math.max(1, box.h - 8) };
+    const centerBox = { x: 580, y: 300, w: 120, h: 120 };
+    const [overlayDisclosure, plainDisclosure] = await Promise.all([
+      extractFrameRgb(overlayPath, 3.5, 1280, 720).then(f => averageRgb(f, 1280, sampleBox)),
+      extractFrameRgb(plainPath, 3.5, 1280, 720).then(f => averageRgb(f, 1280, sampleBox)),
+    ]);
+    const [overlayCenter, plainCenter] = await Promise.all([
+      extractFrameRgb(overlayPath, 3.5, 1280, 720).then(f => averageRgb(f, 1280, centerBox)),
+      extractFrameRgb(plainPath, 3.5, 1280, 720).then(f => averageRgb(f, 1280, centerBox)),
+    ]);
+    const delta = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+    const boxDelta = delta(overlayDisclosure, plainDisclosure);
+    const centerDelta = delta(overlayCenter, plainCenter);
+    assert.ok(boxDelta > 15, `disclosure box should differ from the no-overlay baseline there, got delta ${boxDelta} (${JSON.stringify({ overlayDisclosure, plainDisclosure })})`);
+    assert.ok(centerDelta < 5, `frame center (far from the disclosure box) should match the no-overlay baseline, got delta ${centerDelta} (${JSON.stringify({ overlayCenter, plainCenter })})`);
+  } finally {
+    await rm(workdir, { recursive: true, force: true });
+  }
 });
 
 test('malformed persisted LUXIFY jobs fail before provider download', async () => {

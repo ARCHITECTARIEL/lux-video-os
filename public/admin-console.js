@@ -156,9 +156,17 @@ async function grantAccountCredit(event, accountId) {
   }
 }
 
+function accountsQuery() {
+  const params = new URLSearchParams({ operation: 'accounts' });
+  const search = String(new FormData($('#accounts-search')).get('search') || '').trim();
+  if (search) params.set('search', search);
+  return params;
+}
+
 function renderAccounts(accounts) {
   const tbody = $('#accounts-table tbody');
   tbody.textContent = '';
+  $('#accounts-empty').hidden = accounts.length !== 0;
   for (const account of accounts) {
     const row = node('tr');
     row.append(
@@ -537,7 +545,7 @@ function renderJobVideoSection(job) {
 
   approveButton.disabled = false;
   approveButton.textContent = job.reviewedAt ? `Reviewed ✓ ${formatDate(job.reviewedAt)}` : 'Approve';
-  retryButton.hidden = job.provider !== 'heygen';
+  retryButton.hidden = !['heygen', 'sadtalker'].includes(job.provider);
   retryButton.disabled = false;
   retryButton.textContent = 'Retry render';
 }
@@ -675,7 +683,7 @@ async function loadPanel(name, force = false) {
       panelData.attention = data.jobs;
       renderAttention(data.jobs);
     } else if (name === 'accounts') {
-      const data = await getJson(`${ADMIN_BASE}?operation=accounts`);
+      const data = await getJson(`${ADMIN_BASE}?${accountsQuery()}`);
       panelData.accounts = data.accounts;
       renderAccounts(data.accounts);
     } else if (name === 'testers') {
@@ -719,6 +727,14 @@ function bindStaticListeners() {
     activityOffset = 0;
     panelData.activity = null;
     loadActivity(true);
+  });
+  $('#accounts-search').addEventListener('submit', (event) => {
+    event.preventDefault();
+    loadPanel('accounts', true);
+  });
+  $('#accounts-search-clear').addEventListener('click', () => {
+    $('#accounts-search').reset();
+    loadPanel('accounts', true);
   });
   $('#activity-prev').addEventListener('click', () => {
     activityOffset = Math.max(0, activityOffset - ACTIVITY_PAGE_SIZE);

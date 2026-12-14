@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, desc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { database } from './client.js';
 import { acceptedJobOutput } from '../lib/video-os-output-acceptance.js';
 import { HEYGEN_ACTIVE_STATUSES, HEYGEN_ADMISSION_LOCK_KEY, heygenCapacityAvailable, heygenLimits, heygenSubmissionIdentity } from '../lib/heygen-provider-safety.js';
@@ -2181,18 +2181,27 @@ export async function getJobEventTimeline(jobId) {
   return database().select().from(jobEvents).where(eq(jobEvents.jobId, jobId)).orderBy(jobEvents.createdAt);
 }
 
-export async function listRecentAccounts(limit = 50) {
+// `search` matches a (partial, case-insensitive) email or an exact account
+// ID -- an admin looking up a customer who emailed in usually has one of
+// those two things, not the account's creation-order position in a list.
+// accountId is a plain text column (db/schema.js), not a native uuid type --
+// real IDs are prefixed strings (e.g. "user-..."), not pure UUIDs, so an
+// exact-match attempt is always safe to include, not just for UUID-shaped input.
+export async function listRecentAccounts(limit = 50, search = '') {
   const bounded = Math.min(200, limit);
-  return database()
+  const term = String(search || '').trim();
+  const conditions = [];
+  if (term) conditions.push(or(ilike(users.email, `%${term}%`), eq(users.id, term)));
+  let query = database()
     .select({
       accountId: users.id, email: users.email, name: users.name, role: users.role,
       createdAt: users.createdAt, updatedAt: users.updatedAt,
       balance: creditAccounts.balance, reserved: creditAccounts.reserved, purchased: creditAccounts.purchased, spent: creditAccounts.spent,
     })
     .from(users)
-    .leftJoin(creditAccounts, eq(creditAccounts.accountId, users.id))
-    .orderBy(desc(users.createdAt))
-    .limit(bounded);
+    .leftJoin(creditAccounts, eq(creditAccounts.accountId, users.id));
+  if (conditions.length) query = query.where(and(...conditions));
+  return query.orderBy(desc(users.createdAt)).limit(bounded);
 }
 
 export async function getAdminOverview() {

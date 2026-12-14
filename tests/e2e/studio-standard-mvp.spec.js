@@ -339,6 +339,43 @@ test.describe('account-owned result presentation', () => {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
+  test('every job card shows its exact, full, copyable reference ID', async ({ page, context }) => {
+    const jobId = 'ref-check-job-123e4567-e89b-12d3-a456-426614174000';
+    const results = [{
+      id: jobId,
+      title: 'Reference ID check',
+      tier: 'standard',
+      status: 'FAILED_FINAL',
+      message: 'Processing failed.',
+      outputAccepted: false,
+    }];
+    await installWorkspaceRoutes(page, { results, session: SIGNED_IN_SESSION });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/#videos');
+
+    const card = page.locator(`[data-job-id="${jobId}"]`);
+    // Admin lookup (routes/video-os-lite/admin.js) matches entity IDs by
+    // exact string equality -- a shortened or formatted ID would not resolve
+    // there, so this must be the untruncated value, not just "an ID-shaped string".
+    const referenceText = await card.locator('.result-reference').evaluate(
+      (element) => Array.from(element.childNodes).find((n) => n.nodeType === Node.TEXT_NODE)?.textContent,
+    );
+    expect(referenceText).toBe(`Reference: ${jobId}`);
+
+    const copyButton = card.locator('.result-reference-copy');
+    await expect(copyButton).toHaveAccessibleName(`Copy reference ID ${jobId}`);
+    await copyButton.click();
+    await expect(page.locator('#toast')).toContainText('Reference ID copied');
+    const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboardText).toBe(jobId);
+
+    // No horizontal overflow at a narrow mobile width, per this project's
+    // established convention for result-list content.
+    await page.setViewportSize({ width: 360, height: 740 });
+    const overflow = await card.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+
   test('a newer processing job is not masked by automatic preview of an older accepted video', async ({ page }) => {
     const results = [
       {
@@ -703,4 +740,76 @@ test('actual history DTOs recover in fresh desktop/mobile contexts with acceptan
       expect(guard.externalRequests).toEqual([]);
     } finally { await context.close(); }
   }
+});
+
+test.describe('report a problem', () => {
+  const reportedResults = [
+    {
+      id: 'reported-job',
+      title: 'A video that failed',
+      tier: 'standard',
+      status: 'FAILED_FINAL',
+      outputAccepted: false,
+      url: '/unsafe-failed.mp4',
+    },
+  ];
+
+  test('toggling the control reveals the form, and Cancel collapses it and restores focus', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    const toggle = card.locator('.result-report-toggle');
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toBeHidden();
+    const textarea = card.locator('.result-report-form textarea');
+    await expect(textarea).toBeVisible();
+    await expect(textarea).toHaveAccessibleName(/A video that failed/);
+    await expect(textarea).toBeFocused();
+
+    await card.getByRole('button', { name: 'Cancel' }).click();
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toBeFocused();
+  });
+
+  test('submitting a report posts the jobId and message, then shows a toast and collapses the form', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    const requests = [];
+    await page.route('**/api/video-os-lite/support', (route) => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill(json({ ok: true, correlationId: 'corr-e2e', notified: true }));
+    });
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    await card.locator('.result-report-toggle').click();
+    await card.locator('.result-report-form textarea').fill('The video never finished rendering.');
+    await card.getByRole('button', { name: 'Send report' }).click();
+
+    await expect(page.locator('#toast')).toContainText('Our team was notified');
+    await expect(card.locator('.result-report-form')).toBeHidden();
+    await expect(card.locator('.result-report-toggle')).toBeVisible();
+    expect(requests).toEqual([{ jobId: 'reported-job', message: 'The video never finished rendering.' }]);
+  });
+
+  test('a rate-limited response keeps the form open with an inline message and re-enables the buttons', async ({ page }) => {
+    await installWorkspaceRoutes(page, { results: reportedResults, session: SIGNED_IN_SESSION });
+    await page.route('**/api/video-os-lite/support', (route) => route.fulfill(
+      json({ ok: false, code: 'rate_limited', error: 'Too many reports submitted recently. Try again later.' }, 429),
+    ));
+    await page.goto('/#videos');
+
+    const card = page.locator('[data-job-id="reported-job"]');
+    await card.locator('.result-report-toggle').click();
+    await card.locator('.result-report-form textarea').fill('Still broken.');
+    const submit = card.getByRole('button', { name: 'Send report' });
+    await submit.click();
+
+    await expect(card.locator('.result-report-status')).toContainText('Too many reports submitted recently.');
+    await expect(card.locator('.result-report-form')).toBeVisible();
+    await expect(submit).toBeEnabled();
+    await expect(card.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
 });
