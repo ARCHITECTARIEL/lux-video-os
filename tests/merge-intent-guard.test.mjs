@@ -45,18 +45,18 @@ test('workflow has the required check and event coverage', () => {
   assert.match(workflow, /^  merge-intent-guard:\s*$/m);
   assert.match(workflow, /^    name: merge-intent-guard\s*$/m);
   assert.equal(workflow.match(/^on:\r?\n([\s\S]*?)(?=^permissions:)/m)?.[1].trim(), [
-    'pull_request_target:',
-    '    types: [opened, edited, reopened, synchronize, labeled, unlabeled, ready_for_review]',
+    'pull_request:',
+    '    types: [opened, edited, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]',
     '    branches: [main]',
   ].join('\n'));
-  assert.doesNotMatch(workflow, /^\s*pull_request:/m);
+  assert.doesNotMatch(workflow, /^\s*pull_request_target:/m);
   assert.doesNotMatch(workflow, /secrets\./);
   assert.match(workflow, /run: node tools\/merge-intent-guard\.mjs/);
 });
 
 test('workflow executes the guard from the base commit with read-only permissions', () => {
   const workflow = readWorkflow();
-  assert.match(workflow, /^on:\r?\n  pull_request_target:\r?\n/m);
+  assert.match(workflow, /^on:\r?\n  pull_request:\r?\n/m);
   assert.match(workflow, /- uses: actions\/checkout@v7\r?\n        with:\r?\n          ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\r?\n          persist-credentials: false/);
   assert.doesNotMatch(workflow, /(?:head\.ref|head\.sha|head_ref|github\.head_ref)/);
   assert.deepEqual(
