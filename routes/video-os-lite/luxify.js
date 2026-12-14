@@ -21,7 +21,9 @@ import {
 } from '../../lib/luxify-contract.js';
 import {
   configuredLuxifyCredits,
+  configuredLuxifyResolutions,
   issueLuxifyQuote,
+  protectedLuxifyStagingOrigin,
 } from '../../lib/luxify-quote.js';
 import { handleOptions, readJson, send, sessionFromRequest } from '../../lib/video-os-account.js';
 import { logOpsEvent } from '../../lib/ops-log.js';
@@ -30,6 +32,7 @@ import {
   assertPinnedHeygenSpaceAnchorProjection,
   loadPinnedHeygenSpaceAnchorProjection,
 } from '../../lib/heygen-space-anchor.js';
+import { loadPinnedHeygenSpaceMarkerManifest } from '../../lib/heygen-space-marker.js';
 
 export const LUXIFY_FEATURE_FLAG = 'VIDEO_OS_LUXIFY_ENABLED';
 export const LUXIFY_ACCOUNT_PIN_ENV = 'VIDEO_OS_LUXIFY_ACCOUNT_ID';
@@ -39,6 +42,7 @@ const PROVIDER_ID = /^[A-Za-z0-9_.:-]{1,255}$/;
 const ELIGIBILITY_REVISION = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MEDIA_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const CREDENTIAL_FINGERPRINT_DOMAIN = Buffer.from('LUX_VIDEO_OS\0HEYGEN_CREDENTIAL_KEY\0V1\0', 'utf8');
+const LUXIFY_APPLICATION_PROJECT_ID = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
 const RUNTIME_REASONS = new Set([
   'provider_config_unavailable',
   'provider_timeout_invalid',
@@ -130,7 +134,7 @@ function staticGateReasons(accountId, env) {
   if (String(env[LUXIFY_FEATURE_FLAG] || '').trim().toLowerCase() !== 'true') reasons.push('feature_disabled');
   if (!String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() || String(env[LUXIFY_ACCOUNT_PIN_ENV]).trim() !== accountId) reasons.push('account_not_pinned');
   try {
-    for (const resolution of LUXIFY_RESOLUTIONS) configuredLuxifyCredits(resolution, env);
+    for (const resolution of configuredLuxifyResolutions(env)) configuredLuxifyCredits(resolution, env);
   } catch {
     reasons.push('pricing_unconfigured');
   }
@@ -170,12 +174,29 @@ function enabledRuntimeFlag(env, name) {
   return String(env?.[name] || '').trim().toLowerCase() === 'true';
 }
 
+async function stagedProviderQualified(accountId, env, { loadRetainedMarker, resolveStagedBinding, assertStagedBinding }) {
+  if (!protectedLuxifyStagingOrigin(env) || env.VERCEL_PROJECT_ID !== LUXIFY_APPLICATION_PROJECT_ID
+    || !accountId || String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() !== accountId) return false;
+  try {
+    if (!await loadRetainedMarker()) return false;
+    const binding = await assertStagedBinding(await resolveStagedBinding({ accountId }));
+    return binding?.provider === 'heygen' && binding.scopeType === 'space'
+      && binding.environment === 'production' && binding.projectId === LUXIFY_APPLICATION_PROJECT_ID
+      && binding.applicationAccountId === accountId;
+  } catch {
+    return false;
+  }
+}
+
 export async function defaultLuxifyRuntimePreflight({
   env = process.env,
   accountId,
   now = new Date(),
   loadQualificationEvidence = loadPinnedHeygenSpaceAnchorProjection,
   assertQualificationEvidence = assertPinnedHeygenSpaceAnchorProjection,
+  loadRetainedMarker = loadPinnedHeygenSpaceMarkerManifest,
+  resolveStagedBinding = async input => (await import('../../db/heygen-space-binding-repository.js')).resolveFreshHeygenSpaceBinding(input),
+  assertStagedBinding = async binding => (await import('../../db/heygen-space-binding-repository.js')).assertFreshHeygenSpaceBinding(binding),
 } = {}) {
   const reasons = [];
   const credential = configuredCredential(env);
@@ -194,7 +215,11 @@ export async function defaultLuxifyRuntimePreflight({
   if (!enabledRuntimeFlag(env, 'VIDEO_OS_DURABLE_WORKFLOW_ENABLED')) reasons.push('durable_workflow_disabled');
   if (!enabledRuntimeFlag(env, 'VIDEO_OS_HOSTED_FINISHING_ENABLED')) reasons.push('hosted_finishing_disabled');
 
-  if (!credential || typeof loadQualificationEvidence !== 'function' || typeof assertQualificationEvidence !== 'function') {
+  if (env?.VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING === 'true') {
+    if (!credential || (!reasons.length && !await stagedProviderQualified(accountId, env, {
+      loadRetainedMarker, resolveStagedBinding, assertStagedBinding,
+    }))) reasons.push('provider_qualification_unavailable');
+  } else if (!credential || typeof loadQualificationEvidence !== 'function' || typeof assertQualificationEvidence !== 'function') {
     reasons.push('provider_qualification_unavailable');
   } else {
     try {
@@ -278,6 +303,7 @@ export async function unavailableLuxifyEligibilityResolver() {
 
 async function capabilityFor(accountId, { env, runtimePreflight, authorizePremium, resolveEligibility }) {
   const reasons = staticGateReasons(accountId, env);
+  const resolutions = configuredLuxifyResolutions(env);
   let eligibleLooks = Object.freeze([]);
   if (!reasons.length) {
     const runtime = await runtimeStatus(accountId, { env, runtimePreflight });
@@ -303,7 +329,15 @@ async function capabilityFor(accountId, { env, runtimePreflight, authorizePremiu
     available: reasons.length === 0 && eligibleLooks.length > 0,
     reasons: Object.freeze([...new Set(reasons)]),
     eligibleLooks,
+    ...(resolutions.length === 1 ? { resolutions } : {}),
   });
+}
+
+function assertConfiguredResolution(resolution, environment) {
+  const configured = configuredLuxifyResolutions(environment);
+  if (configured.length === 1 && resolution !== configured[0]) {
+    throw routeError('luxify_resolution_unavailable', 'LUXIFY resolution is unavailable.', 400);
+  }
 }
 
 export async function requireLuxifyActivation(accountId, lookIds, { env, runtimePreflight, authorizePremium, resolveEligibility }) {
@@ -411,6 +445,7 @@ export function createLuxifyHandler({
       const body = await requestBody(req);
       if (body?.action === 'save-project') {
         const payload = parse(saveProjectSchema, body);
+        assertConfiguredResolution(payload.resolution, environment);
         await requireLuxifyActivation(session.accountId, payload.lookIdentityIds, {
           env: environment,
           runtimePreflight,
@@ -445,6 +480,7 @@ export function createLuxifyHandler({
         }
 
         const project = await repository.getProject(session.accountId, payload.projectId);
+        assertConfiguredResolution(project.resolution, environment);
         const eligibility = await requireLuxifyActivation(session.accountId, project.lookIdentityIds, {
           env: environment,
           runtimePreflight,

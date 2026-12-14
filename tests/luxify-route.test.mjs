@@ -229,6 +229,54 @@ test('protected stage transport does not enable LUXIFY or relax the live origin 
   assert.equal(live.calls.save.length, 0);
 });
 
+test('configured protected stage advertises and quotes only 1080p while keeping the price server-configured', async () => {
+  const host = 'video-luxify-fixture-team.vercel.app';
+  const headers = { host, origin: `https://${host}` };
+  const highResolutionProject = { ...project, resolution: '1080p' };
+  const environment = activeEnv({
+    VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true', VIDEO_OS_STAGING_LUXIFY_RESOLUTION: '1080p',
+    VERCEL_ENV: 'production', VERCEL_URL: host,
+    VIDEO_OS_LUXIFY_720P_LUX_CREDITS: undefined,
+  });
+  const { handler, calls } = fixture({
+    environment,
+    repository: {
+      getProject: async () => highResolutionProject,
+      saveProject: async value => { assert.equal(value.resolution, '1080p'); return highResolutionProject; },
+    },
+  });
+  const capability = response();
+  await handler(request('GET', { headers }), capability);
+  assert.equal(capability.statusCode, 200);
+  assert.equal(capability.body.capabilities.available, true);
+  assert.deepEqual(capability.body.capabilities.resolutions, ['1080p']);
+
+  const save = { action: 'save-project', ...draft };
+  const refused = response();
+  await handler(request('POST', { body: save, headers }), refused);
+  assert.equal(refused.statusCode, 400);
+  assert.equal(refused.body.code, 'luxify_resolution_unavailable');
+  assert.equal(calls.runtime.length, 1, '720p is refused before provider qualification');
+
+  const saved = response();
+  await handler(request('POST', { body: { ...save, resolution: '1080p' }, headers }), saved);
+  assert.equal(saved.statusCode, 200);
+  assert.equal(saved.body.project.resolution, '1080p');
+
+  const quoted = response();
+  const quote = { action: 'quote', contractVersion: LUXIFY_CONTRACT_VERSION, projectId: PROJECT, idempotencyKey: IDEMPOTENCY };
+  await handler(request('POST', { body: quote, headers }), quoted);
+  assert.equal(quoted.statusCode, 201);
+  assert.equal(quoted.body.quote.credits, Number(environment.VIDEO_OS_LUXIFY_1080P_LUX_CREDITS));
+
+  const oldDraft = fixture({ environment });
+  const oldDraftQuote = response();
+  await oldDraft.handler(request('POST', { body: quote, headers }), oldDraftQuote);
+  assert.equal(oldDraftQuote.statusCode, 400);
+  assert.equal(oldDraftQuote.body.code, 'luxify_resolution_unavailable');
+  assert.equal(oldDraft.calls.runtime.length, 0);
+});
+
 test('GET capability requires current Premium authority and returns sanitized eligible looks', async () => {
   const active = fixture();
   const res = response();
@@ -236,6 +284,7 @@ test('GET capability requires current Premium authority and returns sanitized el
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.capabilities.available, true);
   assert.deepEqual(res.body.capabilities.reasons, []);
+  assert.equal(Object.hasOwn(res.body.capabilities, 'resolutions'), false);
   assert.deepEqual(res.body.capabilities.eligibleLooks, [
     { identityId: LOOK_A, displayName: 'Owner look' },
     { identityId: LOOK_B, displayName: 'Second look' },
@@ -303,6 +352,63 @@ test('default runtime preflight verifies local prerequisites and returns only sa
   const currentLocalEvidence = await defaultLuxifyRuntimePreflight({ env });
   assert.equal(currentLocalEvidence.ready, false);
   assert.equal(currentLocalEvidence.reasons.includes('provider_qualification_unavailable'), true);
+});
+
+test('staging preflight requires the reviewed retained marker and a fresh verified binding for the pinned account', async () => {
+  const projectId = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
+  const host = 'video-luxify-fixture-team.vercel.app';
+  const env = runtimeEnv({
+    VIDEO_OS_PUBLIC_ORIGIN: ORIGIN, VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true',
+    VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING: 'true', VERCEL_ENV: 'production', VERCEL_URL: host,
+    VERCEL_PROJECT_ID: projectId, [LUXIFY_ACCOUNT_PIN_ENV]: ACCOUNT,
+  });
+  const binding = Object.freeze({
+    provider: 'heygen', scopeType: 'space', environment: 'production',
+    projectId, applicationAccountId: ACCOUNT,
+  });
+  const calls = [];
+  let legacyReads = 0;
+  const options = {
+    env,
+    accountId: ACCOUNT,
+    loadRetainedMarker: async () => { calls.push('marker'); return { reviewed: true }; },
+    resolveStagedBinding: async input => { calls.push(input); return binding; },
+    assertStagedBinding: value => { calls.push('verified'); assert.equal(value, binding); return value; },
+    loadQualificationEvidence: async () => { legacyReads++; return approvedEvidenceFor(); },
+    assertQualificationEvidence: evidence => evidence,
+  };
+  assert.deepEqual(await defaultLuxifyRuntimePreflight(options), { ready: true, reasons: [] });
+  assert.deepEqual(calls, ['marker', { accountId: ACCOUNT }, 'verified']);
+
+  const blocked = [
+    { VERCEL_PROJECT_ID: 'another-project' },
+    { [LUXIFY_ACCOUNT_PIN_ENV]: 'another-account' },
+    { VERCEL_ENV: 'preview' },
+    { VERCEL_URL: 'video.example' },
+    { VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'false' },
+  ];
+  calls.length = 0;
+  for (const patch of blocked) {
+    const denied = await defaultLuxifyRuntimePreflight({ ...options, env: { ...env, ...patch } });
+    assert.deepEqual(denied, { ready: false, reasons: ['provider_qualification_unavailable'] });
+  }
+  assert.deepEqual(calls, []);
+
+  for (const patch of [
+    { loadRetainedMarker: async () => null },
+    { resolveStagedBinding: async () => { throw new Error('Provider key details must never escape.'); } },
+    { assertStagedBinding: () => { throw new Error('Unverified binding'); } },
+    { assertStagedBinding: value => ({ ...value, applicationAccountId: 'another-account' }) },
+    { assertStagedBinding: value => ({ ...value, environment: 'preview' }) },
+  ]) {
+    const denied = await defaultLuxifyRuntimePreflight({ ...options, ...patch });
+    assert.deepEqual(denied, { ready: false, reasons: ['provider_qualification_unavailable'] });
+  }
+  assert.equal(legacyReads, 0, 'failure on the opted-in stage does not fall back to legacy evidence');
+  assert.deepEqual(await defaultLuxifyRuntimePreflight({
+    ...options, env: { ...env, VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING: undefined },
+  }), { ready: true, reasons: [] });
+  assert.equal(legacyReads, 1);
 });
 
 test('runtime preflight blocks capability and mutations before authority, eligibility, or persistence', async () => {

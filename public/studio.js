@@ -755,6 +755,14 @@ function renderLuxifyStudio() {
   const clientState = luxifyClient.publicState();
   const jobLive = Boolean(state.luxify.job && liveStates.has(presentedJobStatus(state.luxify.job)));
   const locked = state.luxify.busy || clientState.uncertain || jobLive;
+  const resolution = $('#luxify-resolution');
+  const allowedResolutions = capability?.resolutions;
+  for (const option of resolution.options) {
+    option.hidden = option.disabled = Boolean(!locked && allowedResolutions && !allowedResolutions.includes(option.value));
+  }
+  if (!locked && allowedResolutions?.length && !allowedResolutions.includes(resolution.value)) {
+    resolution.value = allowedResolutions[0];
+  }
   const availability = $('#luxify-availability');
   if (!state.signedIn) {
     availability.dataset.state = 'unavailable';

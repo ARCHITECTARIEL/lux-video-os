@@ -5,6 +5,7 @@ import {
   LUXIFY_LUX_CREDIT_ENV,
   LUXIFY_PRICING_VERSION,
   configuredLuxifyCredits,
+  configuredLuxifyResolutions,
   digestLuxifyLookBindings,
   issueLuxifyQuote,
   safeLuxifyQuoteProof,
@@ -52,6 +53,36 @@ test('resolution-specific configured LUX credits do not use provider-credit valu
   assert.notEqual(configuredLuxifyCredits('720p', env), Number(env.HEYGEN_SEEDANCE_720P_CREDITS));
   assert.throws(() => configuredLuxifyCredits('720p', { HEYGEN_SEEDANCE_720P_CREDITS: '60' }), { code: 'LUXIFY_QUOTE_CONFIG_MISSING', statusCode: 503 });
   assert.throws(() => configuredLuxifyCredits('4k', env), { code: 'LUXIFY_QUOTE_INVALID' });
+});
+
+test('only an opted-in protected stage may restrict quotes to configured 1080p pricing', () => {
+  const stage = {
+    VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example',
+    VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true',
+    VIDEO_OS_STAGING_LUXIFY_RESOLUTION: '1080p',
+    VERCEL_ENV: 'production',
+    VERCEL_URL: 'video-luxify-fixture-team.vercel.app',
+    [LUXIFY_LUX_CREDIT_ENV['1080p']]: env[LUXIFY_LUX_CREDIT_ENV['1080p']],
+  };
+  assert.deepEqual(configuredLuxifyResolutions(stage), ['1080p']);
+  assert.equal(configuredLuxifyCredits('1080p', stage), 97);
+  // A configured lower-resolution price cannot widen the protected stage.
+  assert.throws(() => configuredLuxifyCredits('720p', { ...env, ...stage }), { code: 'LUXIFY_QUOTE_INVALID' });
+  assert.throws(() => issue({}, { env: stage }), { code: 'LUXIFY_QUOTE_INVALID' });
+  const highResolution = { resolution: '1080p' };
+  const quote = issue(highResolution, { env: stage });
+  assert.equal(verifyLuxifyQuote(quote.token, { ...binding, ...highResolution }, { secret, now, env: stage }).luxCredits, 97);
+
+  for (const patch of [
+    { VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'false' },
+    { VIDEO_OS_STAGING_LUXIFY_RESOLUTION: '720p' },
+    { VERCEL_ENV: 'preview' },
+    { VERCEL_URL: 'video.example' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'invalid' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'https://' + stage.VERCEL_URL },
+  ]) {
+    assert.deepEqual(configuredLuxifyResolutions({ ...stage, ...patch }), ['720p', '1080p']);
+  }
 });
 
 test('issued quote is five-minute bounded and binds the complete server-resolved intent', () => {
