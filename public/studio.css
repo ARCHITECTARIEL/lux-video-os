@@ -277,7 +277,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .result-badge[data-tone="error"] { background: var(--danger-soft); color: var(--danger); }
 .result-body { display: grid; gap: 7px; padding: 15px; }
 .result-body > strong { font-size: 15px; overflow-wrap: anywhere; }
-.result-meta, .result-message { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.result-meta, .result-message, .result-report-label, .result-report-status { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .result-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
 .result-report { width: 100%; }
 .result-report-form { display: grid; gap: 7px; margin-top: 6px; }

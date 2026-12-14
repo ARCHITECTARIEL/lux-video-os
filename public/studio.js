@@ -2572,14 +2572,14 @@ function reportProblemControl(item) {
   toggle.type = 'button';
   const form = node('form', 'result-report-form');
   form.hidden = true;
-  const label = node('label', 'result-meta', "What's wrong?");
+  const label = node('label', 'result-report-label', "What's wrong?");
   const textarea = document.createElement('textarea');
   textarea.rows = 3;
   textarea.maxLength = 2000;
   textarea.required = true;
   textarea.setAttribute('aria-label', `Describe the problem with ${item.title || 'this video'}`);
   label.append(textarea);
-  const status = node('span', 'result-meta result-report-status');
+  const status = node('span', 'result-report-status');
   status.hidden = true;
   const actions = node('div', 'result-report-actions');
   const submit = node('button', 'button primary compact', 'Send report');
