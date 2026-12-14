@@ -1,6 +1,6 @@
 import { Sandbox } from '@vercel/sandbox';
+import { HYPERFRAMES_VERSION } from '../services/hyperframes-finisher.js';
 
-const HYPERFRAMES_VERSION = '0.7.64';
 const SNAPSHOT_EXPIRATION_MS = 7 * 24 * 60 * 60 * 1000;
 const SETUP_TIMEOUT_MS = 15 * 60 * 1000;
 
