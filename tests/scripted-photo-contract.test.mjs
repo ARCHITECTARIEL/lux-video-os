@@ -102,8 +102,39 @@ test('reservation tier is explicit for scripted-photo and provider-derived only 
 test('scripted-photo transport requires the configured same origin and JSON', () => {
   const env = { VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example' };
   assert.doesNotThrow(() => validateScriptedPhotoTransport({ headers: { origin: 'https://video.example', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' } }, env));
-  assert.throws(() => validateScriptedPhotoTransport({ headers: { origin: 'https://other.example', 'content-type': 'application/json' } }, env), { statusCode: 403 });
+  assert.throws(() => validateScriptedPhotoTransport({ headers: { origin: 'https://other.example', 'content-type': 'application/json' } }, env), { statusCode: 403, code: 'origin_not_allowed' });
   assert.throws(() => validateScriptedPhotoTransport({ headers: { origin: 'https://video.example', 'content-type': 'text/plain' } }, env), { statusCode: 400 });
+});
+
+test('scripted-photo render staging requires its own opt-in and the exact deployment host and origin', () => {
+  const host = 'lux-video-test-team.vercel.app';
+  const headers = { host, origin: `https://${host}`, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' };
+  const env = {
+    VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example',
+    VERCEL_ENV: 'production',
+    VERCEL_URL: host,
+    VIDEO_OS_STAGING_SCRIPTED_PHOTO: 'true',
+  };
+  const staged = { ...env, VIDEO_OS_STAGING_SCRIPTED_PHOTO_RENDER: 'true' };
+  assert.equal(validateScriptedPhotoTransport({ headers }, staged), true);
+  assert.throws(() => validateScriptedPhotoTransport({ headers }, env), { statusCode: 403, code: 'origin_not_allowed' });
+
+  for (const changed of [
+    { host: 'another.vercel.app', 'x-forwarded-host': host },
+    { origin: env.VIDEO_OS_PUBLIC_ORIGIN },
+    { origin: undefined },
+    { 'sec-fetch-site': 'cross-site' },
+  ]) {
+    assert.throws(() => validateScriptedPhotoTransport({ headers: { ...headers, ...changed } }, staged), { statusCode: 403, code: 'origin_not_allowed' });
+  }
+  for (const changed of [
+    { VERCEL_ENV: 'preview' },
+    { VERCEL_URL: 'example.com' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'http://video.example' },
+  ]) {
+    assert.throws(() => validateScriptedPhotoTransport({ headers }, { ...staged, ...changed }), { statusCode: 403, code: 'origin_not_allowed' });
+  }
+  assert.throws(() => validateScriptedPhotoTransport({ headers: { ...headers, 'content-type': 'text/plain' } }, staged), { statusCode: 400 });
 });
 
 test('scripted-photo HeyGen input is fully buildable before provider claim', () => {
