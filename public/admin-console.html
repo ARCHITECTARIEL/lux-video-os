@@ -115,8 +115,16 @@
       </section>
 
       <section id="panel-accounts" class="admin-panel" role="tabpanel" hidden>
-        <p class="section-copy">Most recently created accounts.</p>
+        <p class="section-copy">Most recently created accounts. Search by email or exact account ID to find a specific customer.</p>
+        <form id="accounts-search" class="activity-filters" aria-label="Search accounts">
+          <label>Email or account ID<input name="search" type="search" autocomplete="off" placeholder="customer@example.com or account id"></label>
+          <div class="activity-filter-actions">
+            <button class="button primary compact" type="submit">Search</button>
+            <button id="accounts-search-clear" class="button quiet compact" type="button">Clear</button>
+          </div>
+        </form>
         <div class="table-wrap"><table class="data-table" id="accounts-table"><thead><tr><th>Account</th><th>Email</th><th>Role</th><th>Created</th><th>Balance</th><th>Reserved</th><th>Grant credits</th></tr></thead><tbody></tbody></table></div>
+        <p id="accounts-empty" class="inline-empty" hidden>No accounts match that search.</p>
       </section>
 
       <section id="panel-testers" class="admin-panel" role="tabpanel" hidden>
