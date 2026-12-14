@@ -20,6 +20,7 @@ async function setup(page, {
   workspaceProjects = [],
   workspaceResults = [],
   scriptedPremiumAvailable = false,
+  resolutions,
 } = {}) {
   const calls = { saves: [], quotes: [], renders: [], recoveries: [], pageErrors: [] };
   const projects = new Map();
@@ -78,6 +79,7 @@ async function setup(page, {
           available,
           reasons: available ? [] : ['feature_disabled'],
           eligibleLooks: available ? LOOKS : [],
+          ...(resolutions ? { resolutions } : {}),
         },
       });
     }
@@ -135,6 +137,20 @@ async function completeDraft(page) {
   await page.locator('#luxify-prompt').fill('A founder crosses a quiet rooftop at blue hour while the camera makes a slow orbit and the city ambience rises.');
   await page.locator('[data-luxify-look-identity-id="' + LOOKS[0].identityId + '"]').click();
 }
+
+test('a staged 1080p-only capability selects and quotes only 1080p', async ({ page }) => {
+  const calls = await setup(page, { resolutions: ['1080p'] });
+  await expect(page.locator('#luxify-availability')).toHaveText('LUXIFY available');
+  const resolution = page.locator('#luxify-resolution');
+  await expect(resolution).toHaveValue('1080p');
+  await expect(resolution.locator('option[value="720p"]')).toHaveJSProperty('disabled', true);
+  await expect(resolution.locator('option[value="720p"]')).toHaveJSProperty('hidden', true);
+  await completeDraft(page);
+  await page.getByRole('button', { name: 'Review LUXIFY price' }).click();
+  await expect(page.getByRole('dialog', { name: 'Start this LUXIFY render?' })).toBeVisible();
+  expect(calls.saves[0]?.resolution).toBe('1080p');
+  expect(calls.renders).toHaveLength(0);
+});
 
 test('LUXIFY is a separate capability-gated view and leaves Standard/Premium tabs unchanged', async ({ page }) => {
   await setup(page, { available: false });

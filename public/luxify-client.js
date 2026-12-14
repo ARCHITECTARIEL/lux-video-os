@@ -118,12 +118,17 @@ function normalizeCapabilities(response) {
     eligibleLooks.push(Object.freeze({ identityId, displayName: safeLabel(candidate.displayName) }));
   }
   const reasons = [...new Set((Array.isArray(source.reasons) ? source.reasons : []).map(safeReason).filter(Boolean))];
-  const available = source.available === true && eligibleLooks.length > 0;
+  const resolutions = Object.hasOwn(source, 'resolutions')
+    ? [...new Set((Array.isArray(source.resolutions) ? source.resolutions : []).filter(value => RESOLUTIONS.has(value)))]
+    : null;
+  const available = source.available === true && eligibleLooks.length > 0 && resolutions?.length !== 0;
   if (!available && source.available === true && eligibleLooks.length === 0 && !reasons.includes('no_eligible_looks')) reasons.push('no_eligible_looks');
+  if (resolutions?.length === 0 && !reasons.includes('resolution_unavailable')) reasons.push('resolution_unavailable');
   return Object.freeze({
     available,
     reasons: Object.freeze(reasons),
     eligibleLooks: Object.freeze(eligibleLooks),
+    ...(resolutions ? { resolutions: Object.freeze(resolutions) } : {}),
   });
 }
 
@@ -246,15 +251,18 @@ export function createLuxifyClient({
     return capabilities;
   }
 
-  function requireAvailable() {
+  function requireAvailable(resolution) {
     if (!capabilities?.available) {
       throw clientError('luxify_unavailable', 'LUXIFY is not currently available.', { reasons: capabilities?.reasons || [] });
+    }
+    if (capabilities.resolutions && !capabilities.resolutions.includes(resolution)) {
+      throw clientError('invalid_resolution', 'Choose an available LUXIFY resolution.');
     }
   }
 
   async function prepareQuote(draft) {
     const value = ensureIntent(draft);
-    requireAvailable();
+    requireAvailable(value.resolution);
     await request(ENDPOINT, {
       method: 'POST',
       body: JSON.stringify({
@@ -322,7 +330,7 @@ export function createLuxifyClient({
       const existing = await recover();
       if (existing) return { job: existing, recovered: true };
     }
-    requireAvailable();
+    requireAvailable(value.resolution);
     const status = quoteStatus(value);
     if (!status.valid) {
       throw clientError(status.code, status.code === 'quote_expired'
