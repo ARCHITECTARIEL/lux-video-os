@@ -274,6 +274,75 @@ test('authentication, same-origin JSON, and account rate limits fail before muta
   assert.equal(limited.calls.save.length, 0);
 });
 
+const stagedHost = 'video-os-scripted-photo-test.vercel.app';
+const stagedOrigin = `https://${stagedHost}`;
+const stagedEnvironment = {
+  VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example',
+  VIDEO_OS_STAGING_SCRIPTED_PHOTO: 'true',
+  VERCEL_ENV: 'production',
+  VERCEL_URL: stagedHost,
+  VIDEO_OS_SCRIPTED_PHOTO_ENABLED: 'true',
+  VIDEO_OS_STANDARD_SCRIPTED_CREDITS: '37',
+};
+
+test('staged same-host requests can read capabilities, save a draft, and request a quote', async () => {
+  const { handler, calls } = fixtures({ environment: stagedEnvironment });
+  const headers = { host: stagedHost, origin: stagedOrigin };
+  const capabilities = response();
+  await handler(request('GET', { headers: { ...headers, origin: undefined } }), capabilities);
+  assert.equal(capabilities.statusCode, 200);
+  const saved = response();
+  const intent = { projectId, tier: 'STANDARD', format: 'vertical' };
+  await handler(request('POST', { headers, body: { action: 'save-project', contractVersion: 'scripted-photo-v1', ...intent, title, script, identityId } }), saved);
+  assert.equal(saved.statusCode, 200);
+  assert.equal(calls.save.length, 1);
+  const quote = response();
+  await handler(request('POST', { headers, body: { action: 'quote', ...intent, idempotencyKey } }), quote);
+  assert.equal(quote.statusCode, 201);
+  assert.equal(calls.authorize.length, 1);
+  assert.equal(calls.providerStatus.length, 1);
+});
+
+test('staged transport does not accept live or cross-site origins, forged hosts, or absent POST origins', async () => {
+  const { handler, calls } = fixtures({ environment: stagedEnvironment });
+  for (const [method, headers] of [
+    ['GET', { origin: undefined }],
+    ['GET', { host: 'video.example', origin: stagedOrigin }],
+    ['POST', { origin: stagedOrigin }],
+    ['POST', { host: 'video.example', origin: stagedOrigin }],
+    ['POST', { host: stagedHost, origin: 'https://video.example' }],
+    ['POST', { host: stagedHost, origin: undefined }],
+    ['POST', { host: stagedHost, origin: stagedOrigin, 'sec-fetch-site': 'cross-site' }],
+  ]) {
+    const res = response();
+    await handler(request(method, { headers, body: {} }), res);
+    assert.equal(res.statusCode, 403, JSON.stringify({ method, headers }));
+    assert.equal(res.body.code, 'origin_not_allowed');
+  }
+  assert.equal(calls.rate.length, 0);
+  assert.equal(calls.save.length, 0);
+  assert.equal(calls.providerStatus.length, 0);
+});
+
+test('staged requests fail closed without an opt-in or a valid protected production deployment URL', async () => {
+  for (const overrides of [
+    { VIDEO_OS_STAGING_SCRIPTED_PHOTO: undefined },
+    { VERCEL_URL: undefined },
+    { VERCEL_URL: 'https://video-os-scripted-photo-test.vercel.app' },
+    { VERCEL_ENV: 'preview' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'bad configured origin' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example/path' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'http://video.example' },
+  ]) {
+    const { handler, calls } = fixtures({ environment: { ...stagedEnvironment, ...overrides } });
+    const res = response();
+    await handler(request('POST', { headers: { host: stagedHost, origin: stagedOrigin }, body: {} }), res);
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'origin_not_allowed');
+    assert.equal(calls.rate.length, 0);
+  }
+});
+
 test('route rejection emits a sanitized operational event without changing the response contract', async () => {
   const marker = 'owner@example.test?token=never-log-this';
   const handler = createScriptedPhotoHandler({

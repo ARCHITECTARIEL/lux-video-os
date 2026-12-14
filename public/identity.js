@@ -223,6 +223,27 @@ function providerLifecyclePresentation(value) {
   return { state: stateName, label, detail };
 }
 
+function presenterProgress(identity) {
+  if (!identity) return null;
+  const components = [identity.avatarStatus || 'DRAFT', identity.voiceStatus || 'DRAFT'];
+  if (components.every(status => status === 'DRAFT')) return null;
+  const readyCount = components.filter(status => status === 'READY').length;
+  const count = `${readyCount} of ${components.length} components ready`;
+  const section = document.createElement('div');
+  section.className = 'presenter-progress';
+  const label = document.createElement('strong');
+  label.textContent = 'Presenter progress';
+  const bar = document.createElement('progress');
+  bar.max = components.length;
+  bar.value = readyCount;
+  bar.setAttribute('aria-label', 'Presenter creation progress');
+  bar.setAttribute('aria-valuetext', count);
+  const status = document.createElement('span');
+  status.textContent = count;
+  section.append(label, bar, status);
+  return section;
+}
+
 function appendProviderLifecycle(container, enrollment) {
   const presentation = providerLifecyclePresentation(enrollment?.providerLifecycle);
   if (!presentation) return;
@@ -507,6 +528,8 @@ function renderIdentity(identity) {
   }
   actions.append(button('Archive', 'ghost', () => archiveIdentity(identity.id, identity.displayName)));
   body.append(title, created, componentRow('Photo avatar', identity.avatarStatus), componentRow('Reusable voice', identity.voiceStatus));
+  const progress = presenterProgress(identity);
+  if (progress) body.append(progress);
   appendProviderLifecycle(body, linkedEnrollment);
   appendProviderConsentState(body, linkedEnrollment);
   appendHostedConsent(body, identity);
@@ -1429,14 +1452,21 @@ function updateProgress() {
     ? state.activeEnrollment
     : linkedEnrollmentForIdentity(identity?.id);
   const showingEnrollment = Boolean(state.activeEnrollment && state.activeEnrollment.status !== 'IDENTITY_READY');
-  $('#component-progress').replaceChildren(...(showingEnrollment ? enrollmentProgressCards(state.activeEnrollment) : providerProgressCards(identity)));
+  const progress = showingEnrollment ? null : presenterProgress(identity);
+  const container = $('#component-progress');
+  container.closest('fieldset').toggleAttribute('data-provider-progress', Boolean(progress));
+  const cards = showingEnrollment ? enrollmentProgressCards(state.activeEnrollment) : providerProgressCards(identity);
+  if (progress) cards.unshift(progress);
+  container.replaceChildren(...cards);
   const readyUseLink = $('#ready-use-link');
   readyUseLink.href = identity?.ready && identity.id ? `/?identityId=${encodeURIComponent(identity.id)}` : '/';
   readyUseLink.setAttribute('aria-disabled', String(!(identity?.ready && identity.id)));
   readyUseLink.textContent = identity?.ready ? 'Use in Video OS' : 'Available after final creation';
   $('#ready-copy').textContent = identity?.ready
     ? 'Your authorized presenter and reusable voice are ready for Standard and Premium scripts.'
-    : 'Your photo and reusable voice are prepared. Final presenter creation has not started.';
+    : progress
+      ? 'Check the presenter and voice status in My identities.'
+      : 'Your photo and voice sample are prepared. Final presenter creation has not started.';
   updateReadyProviderAction(identity, linkedEnrollment);
   syncReadyMediaReview(linkedEnrollment);
   const lifecycleStatus = $('#ready-provider-status');
@@ -1449,7 +1479,10 @@ function updateProgress() {
 
 function clearCreatingTerminal() {
   const panel = document.querySelector('[data-panel="4"]');
-  if (panel) delete panel.dataset.terminal;
+  if (panel) {
+    delete panel.dataset.terminal;
+    panel.removeAttribute('data-provider-progress');
+  }
   const creatingHeading = $('#creating-heading');
   if (creatingHeading) creatingHeading.hidden = false;
   const creatingDetail = $('#creating-detail');
