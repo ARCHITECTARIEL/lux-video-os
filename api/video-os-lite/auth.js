@@ -3,7 +3,7 @@ import { accountDto } from '../../db/dto.js';
 import { authenticatedAccountId, consumeRateLimit, ensureAccount, getAccountContext, recordSignIn, updateAuthenticatedAccount } from '../../db/repositories.js';
 import { accountIdForEmail, clearAdminCookie, clearOauthStateCookie, clearSessionCookie, consumeMagicToken, DEFAULT_TRIAL_CREDITS, handleOptions, makeSession, normalizeEmail, oauthStateCookie, parseCookies, readJson, saveMagicToken, send, sendMagicEmail, sessionCookie, sessionFromRequest, validateMagicToken, verifySessionToken } from '../../lib/video-os-account.js';
 import { captureRouteError } from '../../lib/video-os-observability.js';
-import { exchangeGoogleCode, fetchGoogleProfile, googleAuthorizationUrl, googleOAuthConfigured } from '../../lib/google-oauth.js';
+import { exchangeGoogleCode, fetchGoogleProfile, googleAuthorizationUrl, googleCallbackUrl, googleOAuthConfigured } from '../../lib/google-oauth.js';
 import { containedRenderingEntitlementKeys, isTesterAccountId, isTesterEmailDomain, isTesterEmailExact, publicOrigin } from '../../lib/video-os-security.js';
 import { blockForDiagnosticMaintenance } from '../../lib/diagnostic-maintenance-gate.js';
 import { deferAdminResponse } from '../../lib/admin-request-audit.js';
@@ -275,7 +275,7 @@ export async function handleAuthRequest(req, res, deps = {}) {
         : (globalThis.crypto?.getRandomValues)
           ? Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(24))).toString('base64url')
           : Buffer.from(Array.from({ length: 24 }, () => Math.floor(Math.random() * 256))).toString('base64url');
-      const redirectUri = `${publicOrigin(req)}/api/video-os-lite/google-callback`;
+      const redirectUri = googleCallbackUrl(publicOrigin(req), req.headers.host);
       res.setHeader('Set-Cookie', oauthStateCookie(state));
       res.statusCode = 302;
       res.setHeader('Location', googleAuthorizationUrl({ redirectUri, state }));
@@ -292,7 +292,7 @@ export async function handleAuthRequest(req, res, deps = {}) {
       }
       const code = url.searchParams.get('code');
       if (!code) throw Object.assign(new Error('Google sign-in did not return an authorization code.'), { statusCode: 400 });
-      const redirectUri = `${publicOrigin(req)}/api/video-os-lite/google-callback`;
+      const redirectUri = googleCallbackUrl(publicOrigin(req), req.headers.host);
       const tokens = await exchangeGoogleCode({ code, redirectUri });
       const profile = await fetchGoogleProfile(tokens.access_token);
       const accountId = await authenticatedAccountId(accountIdForEmail(profile.email), profile.email);
