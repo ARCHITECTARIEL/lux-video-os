@@ -1,20 +1,32 @@
 // Applies the mandatory AI-disclosure burn-in to a live, single-clip LUXIFY
-// render. Reuses the filter builder already written and tested for the
-// internal multi-shot Runway pipeline (services/luxify-local-overlays.js),
-// but composes it for exactly one already-finished clip instead of N silent
-// shots plus a separate voice track. Gated by VIDEO_OS_LUXIFY_FINISHING_OVERLAY_ENABLED;
-// callers must preserve the caller-side behavior of running this only after
-// the raw provider download has already been integrity-checked.
+// render. Composes the disclosure plate as an ASS subtitle document (built by
+// disclosureAss() in services/luxify-local-overlays.js) instead of the
+// drawtext filter the internal multi-shot Runway pipeline uses: the bundled
+// ffmpeg-static binary has no drawtext filter at all (see the explicit
+// FFMPEG_UNAVAILABLE check and comment in luxify-local-pipeline.js, which is
+// why that local/offline tool requires an external --ffmpeg instead). The
+// `ass` filter is backed by libass, which ffmpeg-static DOES include, and can
+// load the bundled font by family name from a plain directory via its
+// `fontsdir` option -- no system font installation required. Confirmed
+// against the actual linux-x64 ffmpeg-static binary (what Vercel deploys),
+// not just local dev.
+// Gated by VIDEO_OS_LUXIFY_FINISHING_OVERLAY_ENABLED; callers must preserve
+// the caller-side behavior of running this only after the raw provider
+// download has already been integrity-checked.
 import { spawn } from 'node:child_process';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import ffmpegPath from 'ffmpeg-static';
 import { AI_DISCLOSURE_TEXT } from '../lib/luxify-local-brief.js';
-import { disclosureFilters } from './luxify-local-overlays.js';
+import { disclosureAss } from './luxify-local-overlays.js';
 import { ffFilterPath } from './luxify-local-pipeline.js';
 
 export const LUXIFY_OVERLAY_FONT_PATH = join(process.cwd(), 'public/assets/fonts/geist-bold.ttf');
+// Must match the bundled TTF's own internal family name (its `name` table's
+// nameID 1 record), not its filename -- libass's fontsdir loader selects by
+// family, confirmed empirically against public/assets/fonts/geist-bold.ttf.
+const LUXIFY_OVERLAY_FONT_FAMILY = 'Geist';
 const DEFAULT_THEME = 'dark';
 const OVERLAY_FFMPEG_TIMEOUT_MS = 2 * 60 * 1000;
 
@@ -60,10 +72,17 @@ export async function applyLuxifyDisclosureOverlay(input, output, { width, heigh
   }
 
   await mkdir(workdir, { recursive: true });
-  const textFile = join(workdir, 'disclosure.txt');
-  await writeFile(textFile, AI_DISCLOSURE_TEXT);
+  // A dedicated, font-only directory: fontsdir scans and attempts to load
+  // every file in it as a font, and public/assets/fonts/ also holds the
+  // font's OFL license text, which libass fails to parse (loudly, but
+  // harmlessly) if pointed at directly.
+  const fontsDir = join(workdir, 'overlay-fonts');
+  await mkdir(fontsDir, { recursive: true });
+  await writeFile(join(fontsDir, 'geist-bold.ttf'), await readFile(fontPath));
+  const assFile = join(workdir, 'disclosure.ass');
+  await writeFile(assFile, disclosureAss({ fontFamily: LUXIFY_OVERLAY_FONT_FAMILY, width, height, theme, text: AI_DISCLOSURE_TEXT, durationSeconds }));
 
-  const filter = disclosureFilters({ font: fontPath, width, height, theme, textFile, esc: ffFilterPath }).join(',');
+  const filter = `ass=filename=${ffFilterPath(assFile)}:fontsdir=${ffFilterPath(fontsDir)}:shaping=simple`;
   const args = [
     '-y', '-i', input,
     '-filter_complex', `[0:v]${filter}[vout]`,
