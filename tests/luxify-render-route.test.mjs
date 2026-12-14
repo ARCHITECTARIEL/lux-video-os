@@ -78,12 +78,13 @@ function body(overrides = {}) {
   };
 }
 
-function request() {
+function request(headers = {}) {
   return {
     headers: {
       origin: ENV.VIDEO_OS_PUBLIC_ORIGIN,
       'content-type': 'application/json',
       'sec-fetch-site': 'same-origin',
+      ...headers,
     },
   };
 }
@@ -223,6 +224,40 @@ test('LUXIFY render reloads exact intent and reserves only server-owned mode, pr
   assert.equal(reservation.input.lookBindings, undefined);
   assert.equal(reservation.input.eligibleLookIds, undefined);
   assert.equal(JSON.stringify(reservation).includes('server_look_a'), false);
+});
+
+test('LUXIFY staging submit uses the protected host and preserves the quoted reservation', async () => {
+  const host = 'video-os-luxify-fixture-team.vercel.app';
+  const origin = `https://${host}`;
+  const environment = {
+    ...ENV, VERCEL_ENV: 'production', VERCEL_URL: host, VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true',
+  };
+  const observed = state();
+  const res = response();
+  await handleLuxifyRender(
+    request({ host, origin }), res, { accountId: ACCOUNT, email: 'owner@example.test' },
+    body(), 'staged-request-id', dependencies(observed, { environment }),
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(observed.reservations.length, 1);
+  assert.equal(observed.reservations[0].reservation.costCredits, 41);
+
+  const rejected = state();
+  for (const headers of [
+    { host: 'other.vercel.app', origin },
+    { host, origin: ENV.VIDEO_OS_PUBLIC_ORIGIN },
+    { host, origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    await assert.rejects(
+      handleLuxifyRender(
+        request(headers), response(), { accountId: ACCOUNT }, body(), 'rejected-staged-request',
+        dependencies(rejected, { environment }),
+      ),
+      { statusCode: 403, code: 'origin_not_allowed' },
+    );
+  }
+  assert.equal(rejected.projectReads.length, 0);
+  assert.equal(rejected.reservations.length, 0);
 });
 
 test('saved-project drift and client provider fields fail before reservation', async () => {

@@ -40,7 +40,7 @@ function fixture(overrides = {}) {
   };
   const handler = createLuxifyConsentHandler({
     authenticate: overrides.authenticate || (() => ({ accountId: ACCOUNT, email: 'subject@example.test' })),
-    environment: ENV,
+    environment: overrides.environment ?? ENV,
     repository,
     now: () => NOW,
   });
@@ -74,6 +74,37 @@ test('grant uses the signed-in subject account and both explicit authorizations'
   assert.equal(calls[0][0], 'grantConsent');
   assert.equal(calls[0][1].accountId, ACCOUNT);
   assert.equal(calls[0][1].expiryDays, 90);
+});
+
+test('protected stage accepts subject consent only on its exact host and origin', async () => {
+  const host = 'video-luxify-fixture-team.vercel.app';
+  const origin = `https://${host}`;
+  const { handler, calls } = fixture({ environment: {
+    ...ENV, VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true', VERCEL_ENV: 'production', VERCEL_URL: host,
+  } });
+  const notice = response();
+  await handler(request('GET', undefined, { host, origin: undefined }), notice);
+  assert.equal(notice.statusCode, 200);
+  const body = grantBody({ challenge: notice.body.identities[0].challenge });
+
+  const granted = response();
+  await handler(request('POST', body, { host, origin }), granted);
+  assert.equal(granted.statusCode, 201);
+  assert.deepEqual(calls.map(([name]) => name), ['listConsents', 'grantConsent']);
+  assert.equal(calls[1][1].accountId, ACCOUNT);
+
+  for (const headers of [
+    { host: 'wrong.example', origin },
+    { host, origin: ORIGIN },
+    { host, origin: undefined },
+    { host, origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const refused = response();
+    await handler(request('POST', body, headers), refused);
+    assert.equal(refused.statusCode, 403);
+    assert.equal(refused.body.code, 'origin_not_allowed');
+  }
+  assert.equal(calls.length, 2);
 });
 
 test('grant is refused for a non-subject: another account\'s challenge, a body account override, or a non-owned identity', async () => {

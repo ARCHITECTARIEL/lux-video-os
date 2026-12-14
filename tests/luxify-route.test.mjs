@@ -168,6 +168,67 @@ test('GET capability is default-off and never consults eligibility while gates a
   assert.equal(calls.runtime.length, 0);
 });
 
+test('protected stage accepts capability, draft, and quote requests from the exact stage host', async () => {
+  const host = 'video-luxify-fixture-team.vercel.app';
+  const origin = `https://${host}`;
+  const { handler, calls } = fixture({ environment: activeEnv({
+    VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true', VERCEL_ENV: 'production', VERCEL_URL: host,
+  }) });
+  const capability = response();
+  await handler(request('GET', { headers: { host, origin: undefined } }), capability);
+  assert.equal(capability.statusCode, 200);
+  assert.equal(capability.body.capabilities.available, true);
+
+  const saved = response();
+  await handler(request('POST', { body: { action: 'save-project', ...draft }, headers: { host, origin } }), saved);
+  assert.equal(saved.statusCode, 200);
+  assert.equal(calls.save.length, 1);
+
+  const quoted = response();
+  await handler(request('POST', {
+    body: { action: 'quote', contractVersion: LUXIFY_CONTRACT_VERSION, projectId: PROJECT, idempotencyKey: IDEMPOTENCY },
+    headers: { host, origin },
+  }), quoted);
+  assert.equal(quoted.statusCode, 201);
+  assert.equal(calls.get.length, 1);
+
+  for (const headers of [
+    { host: 'wrong.example', origin },
+    { host, origin: ORIGIN },
+    { host, origin: undefined },
+    { host, origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const refused = response();
+    await handler(request('POST', { body: { action: 'save-project', ...draft }, headers }), refused);
+    assert.equal(refused.statusCode, 403);
+    assert.equal(refused.body.code, 'origin_not_allowed');
+  }
+  assert.equal(calls.save.length, 1);
+  assert.equal(calls.rate.length, 3);
+});
+
+test('protected stage transport does not enable LUXIFY or relax the live origin check', async () => {
+  const host = 'video-luxify-fixture-team.vercel.app';
+  const headers = { host, origin: `https://${host}` };
+  const stage = fixture({ environment: {
+    VIDEO_OS_PUBLIC_ORIGIN: ORIGIN,
+    VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true', VERCEL_ENV: 'production', VERCEL_URL: host,
+  } });
+  const unavailable = response();
+  await stage.handler(request('GET', { headers }), unavailable);
+  assert.equal(unavailable.statusCode, 200);
+  assert.equal(unavailable.body.capabilities.available, false);
+  assert.ok(unavailable.body.capabilities.reasons.includes('feature_disabled'));
+  assert.equal(stage.calls.runtime.length, 0);
+
+  const live = fixture();
+  const refused = response();
+  await live.handler(request('POST', { body: { action: 'save-project', ...draft }, headers }), refused);
+  assert.equal(refused.statusCode, 403);
+  assert.equal(refused.body.code, 'origin_not_allowed');
+  assert.equal(live.calls.save.length, 0);
+});
+
 test('GET capability requires current Premium authority and returns sanitized eligible looks', async () => {
   const active = fixture();
   const res = response();

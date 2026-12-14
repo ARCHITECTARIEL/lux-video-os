@@ -21,6 +21,7 @@ import {
 } from '../../lib/video-os-notifications.js';
 import { handleOptions, readJson, send, sessionFromRequest } from '../../lib/video-os-account.js';
 import { logOpsEvent } from '../../lib/ops-log.js';
+import { browserOriginAllowed } from '../../lib/vercel-staging-origin.js';
 import { deriveLuxifyLookCapability } from '../../lib/luxify-look-capability.js';
 import { assertFreshHeygenSpaceBinding, resolveFreshHeygenSpaceBinding } from '../../db/heygen-space-binding-repository.js';
 import { readHeygenAvatarLookRaw } from '../../services/heygen.js';
@@ -182,9 +183,10 @@ function routeError(code, message, statusCode = 400, failureCategory = 'VALIDATI
 }
 
 function assertTransport(req, env, { json = false } = {}) {
-  const origin = req.headers?.origin;
-  if (!env.VIDEO_OS_PUBLIC_ORIGIN || (json ? origin !== env.VIDEO_OS_PUBLIC_ORIGIN : ![undefined, env.VIDEO_OS_PUBLIC_ORIGIN].includes(origin))
-    || !['same-origin', 'none', undefined].includes(req.headers?.['sec-fetch-site'])) {
+  if (!browserOriginAllowed(req.headers, env, {
+    staged: env.VIDEO_OS_STAGING_LUXIFY_ORIGIN === 'true',
+    allowMissingOrigin: !json,
+  })) {
     throw routeError('origin_not_allowed', 'Origin not allowed.', 403);
   }
   if (json && String(req.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
