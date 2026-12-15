@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import ffmpegPath from 'ffmpeg-static';
+import { resolveRenderFfmpeg } from './enrollment-ffmpeg.js';
 import { AI_DISCLOSURE_TEXT } from '../lib/luxify-local-brief.js';
 import { disclosureAss } from './luxify-local-overlays.js';
 import { ffFilterPath } from './luxify-local-pipeline.js';
@@ -36,7 +36,6 @@ function overlayError(code, message) {
 
 function runFfmpeg(ffmpeg, args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    if (!ffmpeg) { reject(overlayError('LUXIFY_OVERLAY_FFMPEG_UNAVAILABLE', 'FFmpeg is unavailable for LUXIFY overlay finishing.')); return; }
     const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
@@ -93,6 +92,9 @@ export async function applyLuxifyDisclosureOverlay(input, output, { width, heigh
     '-movflags', '+faststart',
     output,
   ];
+  const ffmpegPath = await resolveRenderFfmpeg().catch(() => {
+    throw overlayError('LUXIFY_OVERLAY_FFMPEG_UNAVAILABLE', 'FFmpeg is unavailable for LUXIFY overlay finishing.');
+  });
   await runFfmpeg(ffmpegPath, args, ffmpegTimeoutMs);
 
   const info = await stat(output);

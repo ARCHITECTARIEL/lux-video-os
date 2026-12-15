@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { mkdtemp } from 'node:fs/promises';
 import { inspectMedia } from './final-media-validation.js';
-import ffmpegPath from 'ffmpeg-static';
+import { resolveRenderFfmpeg } from './enrollment-ffmpeg.js';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -77,7 +77,8 @@ function dimensions(format) {
   return [1080, 1920];
 }
 
-function runFfmpeg(args) {
+async function runFfmpeg(args) {
+  const ffmpegPath = await resolveRenderFfmpeg();
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
@@ -134,7 +135,6 @@ export function cinematicFinishingFilterGraph(width, height, env = process.env) 
 }
 
 export async function finishMedia(job, sourceUrl, dependencies = {}) {
-  if (!ffmpegPath) throw Object.assign(new Error('FFmpeg is unavailable.'), { failureCategory: 'CONFIG_MISSING' });
   const [width, height] = dimensions(job.format);
   const workdir = await mkdtemp(join(tmpdir(), 'video-os-finish-'));
   await mkdir(workdir, { recursive: true });

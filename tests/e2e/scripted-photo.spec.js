@@ -139,6 +139,42 @@ test('tier switching preserves separate drafts and Premium hides unsupported con
   expect(calls.renders[0]).not.toHaveProperty('productionKit');
 });
 
+test('Premium confirmation opens the accepted job and updates its render status', async ({ page }, testInfo) => {
+  let trackedJob;
+  const calls = await setup(page, {
+    render: async ({ route, body, results }) => {
+      trackedJob = { id: 'job-premium-status', title: body.title, tier: 'premium', status: 'workflow_started', outputAccepted: false, format: body.format, createdAt: new Date().toISOString() };
+      results.unshift(trackedJob);
+      return reply(route, { ok: true, job: trackedJob }, 202);
+    },
+  });
+  await page.clock.install();
+  await prepareTier(page, 'PREMIUM', { title: 'Premium render status', script: 'Show the progress of the render after confirmation.' });
+  await page.locator('#generate-video').click();
+  await page.locator('#scripted-photo-quote-confirm').click();
+
+  await expect(page).toHaveURL(/#videos$/);
+  await expect(page.locator('#main')).toBeFocused();
+  await expect(page.locator('#toast')).toHaveText('Premium render accepted. Queued.');
+  const card = page.locator('[data-job-id="job-premium-status"]');
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute('data-job-state', 'QUEUED');
+  await page.screenshot({ path: testInfo.outputPath('premium-queued-desktop.png'), animations: 'disabled' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  trackedJob.status = 'provider_rendering';
+  await page.clock.runFor(6_000);
+  await expect(card).toHaveAttribute('data-job-state', 'PROCESSING');
+  await page.screenshot({ path: testInfo.outputPath('premium-processing-mobile.png'), animations: 'disabled' });
+
+  trackedJob.status = 'failed';
+  trackedJob.failureCategory = 'INTERNAL';
+  await page.clock.runFor(7_000);
+  await expect(card).toHaveAttribute('data-job-state', 'FAILED_RETRYABLE');
+  await expect(card.locator('.result-badge')).toHaveText('Retry needs review');
+  expect(calls.renders).toHaveLength(1);
+});
+
 test('cross-tier availability and identity readiness fail closed without erasing drafts', async ({ page }) => {
   await setup(page, { capabilities: { enabled: true, tiers: { STANDARD: { available: true, credits: 37, reasons: [] }, PREMIUM: { available: false, credits: 90, reasons: ['feature_disabled'] } } } });
   await expect(page.locator(`[data-scripted-standard-identity-id="${WAITING_ID}"]`)).toBeDisabled();

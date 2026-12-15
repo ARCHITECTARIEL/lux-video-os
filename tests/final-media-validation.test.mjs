@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -111,6 +111,46 @@ before(async () => {
 
 after(async () => {
   await rm(workdir, { recursive: true, force: true });
+});
+
+test('Workflow media validation and encoding use the packaged Linux FFmpeg when the default path is missing', {
+  skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
+}, async () => {
+  const bundle = await mkdtemp(join(workdir, 'workflow-step-'));
+  const binary = join(bundle, `ffmpeg-linux-${process.arch}`);
+  await copyFile(ffmpegPath, binary);
+  await chmod(binary, 0o644);
+
+  const script = `
+    import assert from 'node:assert/strict';
+    import { copyFile, stat } from 'node:fs/promises';
+    import { inspectMedia } from ${JSON.stringify(new URL('../services/final-media-validation.js', import.meta.url).href)};
+    import { finishMedia } from ${JSON.stringify(new URL('../services/media-finisher.js', import.meta.url).href)};
+    const source = process.argv[1];
+    const media = await inspectMedia(source);
+    const finished = await finishMedia(
+      { id: 'job-workflow-fixture', accountId: 'account-workflow-fixture', title: 'Workflow fixture', format: 'vertical' },
+      'fixture.mp4',
+      {
+        downloadProviderMedia: async (_url, path) => { await copyFile(source, path); return (await stat(path)).size; },
+        putPrivateBlob: async (_classification, pathname, stream) => {
+          let bytes = 0;
+          for await (const chunk of stream) bytes += chunk.length;
+          assert.ok(bytes > 0);
+          return { pathname };
+        },
+      },
+    );
+    assert.equal(finished.sourceDurationMs, media.durationMs);
+    assert.ok(finished.bytes > 0);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script, validMedia], {
+    cwd: bundle,
+    env: { ...process.env, FFMPEG_BIN: join(bundle, 'missing-default-ffmpeg') },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
 test('valid final media is fully decoded, hashed, and bound to canonical acceptance evidence', async () => {

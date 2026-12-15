@@ -507,11 +507,16 @@ function scheduleScriptedPolling(tier, jobId) {
     try {
       await loadResults();
       const job = state.results.find(item => item.id === jobId);
-      if (job) tierState.job = job;
-      if (job && liveStates.has(presentedJobStatus(job))) scheduleScriptedPolling(tier, jobId);
-      else {
+      const status = job && presentedJobStatus(job);
+      if (job) {
+        tierState.job = job;
+        scriptedElements(tier).status.textContent = statusCopy(status, job);
+      }
+      if (liveStates.has(status)) {
+        scheduleScriptedPolling(tier, jobId);
+      } else {
         setScriptedLocked(tier, false);
-        scriptedElements(tier).status.textContent = job ? statusCopy(presentedJobStatus(job), job) : 'The saved render remains available in My Videos.';
+        if (!job) scriptedElements(tier).status.textContent = 'The saved render remains available in My Videos.';
         renderScriptedAvailability(tier);
       }
     } catch {
@@ -549,8 +554,16 @@ async function confirmScriptedQuote({ recoveryFirst = false } = {}) {
   elements.status.textContent = recoveryFirst ? 'Checking the existing request before retrying.' : 'Submitting this quoted render.';
   try {
     const result = await scriptedPhotoClient.submit(tier, scriptedDraft(tier), { recoveryFirst });
-    closeDialog($('#scripted-photo-quote-dialog'));
+    closeDialog($('#scripted-photo-quote-dialog'), { restore: false });
     mergeScriptedJob(tier, result.job, { recovered: result.recovered });
+    const label = tier === 'STANDARD' ? 'Standard' : 'Premium';
+    const status = statusCopy(presentedJobStatus(result.job), result.job);
+    if (result.code === 'workflow_dispatch_uncertain') {
+      showToast(`${label} request saved. Render start is still being checked.`);
+    } else {
+      showToast(result.recovered ? `Existing ${label} render found. ${status}.` : `${label} render accepted. ${status}.`);
+    }
+    if (activeView() === 'create') location.hash = 'videos';
   } catch (error) {
     if (error.code === 'submission_uncertain') {
       closeDialog($('#scripted-photo-quote-dialog'));
