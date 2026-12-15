@@ -19,7 +19,7 @@
     <span class="wordmark-lux">LUX</span><span class="wordmark-product">VIDEO OS</span>
   </a>
   <nav class="lp-nav-links" aria-label="Primary">
-    <a href="#examples">Q&amp;A example</a>
+    <a href="#examples">Examples</a>
     <a href="#how-it-works">How it works</a>
   </nav>
   <div class="lp-nav-actions">
@@ -39,30 +39,31 @@
         <p class="lp-hero-sub">Create a scripted video with a ready enrolled presenter and reusable voice. Choose a format, enter your exact message, and review workflow availability and the current credit quote in Studio before rendering.</p>
         <div class="lp-hero-actions">
           <a class="button primary" href="/?signin=1">Sign in to start</a>
-          <a class="button secondary" href="#lp-hero-video" data-play-target="lp-hero-video">Watch the product preview</a>
+          <a class="button secondary" href="#lp-hero-video" data-play-target="lp-hero-video">Watch a welcome from Kristian</a>
         </div>
         <p class="lp-hero-note">Rendering requires credits; no complimentary render or automatic trial credits are included.</p>
       </div>
       <div class="lp-hero-media">
         <div class="lp-video-frame" id="lp-hero-video-frame">
-          <video id="lp-hero-video" controls playsinline preload="metadata" poster="/assets/showcase/product-preview.webp" aria-label="Product preview video">
-            <source src="/assets/showcase/product-preview.mp4" type="video/mp4">
+          <video id="lp-hero-video" controls playsinline preload="metadata" poster="/assets/showcase/owner-kristian.webp" aria-label="Kristian welcome video">
+            <source src="/assets/showcase/owner-kristian.mp4" type="video/mp4">
+            <track kind="captions" src="/assets/showcase/owner-kristian.vtt" srclang="en" label="English captions">
           </video>
-          <button class="lp-video-play" type="button" data-play="lp-hero-video" aria-label="Play product preview">
+          <button class="lp-video-play" type="button" data-play="lp-hero-video" aria-label="Play Kristian's welcome video">
             <svg viewBox="0 0 24 24" width="28" height="28"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"></polygon></svg>
           </button>
         </div>
-        <p class="lp-hero-media-label">Product preview: a finished video for a business product.</p>
+        <p class="lp-hero-media-label">A welcome from Kristian, introducing LUX Video OS.</p>
       </div>
     </div>
   </section>
 
   <section id="examples" class="lp-section" aria-labelledby="lp-examples-heading">
     <div class="lp-section-inner">
-      <p class="lp-eyebrow">Q&amp;A example</p>
-      <h2 id="lp-examples-heading">Answer the question your customers keep asking.</h2>
-      <p class="lp-compare-sub">A video answer gives people a face, a voice, and an explanation they can replay.</p>
-      <div class="lp-example-cards lp-example-cards-single">
+      <p class="lp-eyebrow">Examples</p>
+      <h2 id="lp-examples-heading">See LUX Video OS in action.</h2>
+      <p class="lp-compare-sub">A customer answer and a finished product video, both made with LUX Video OS.</p>
+      <div class="lp-example-cards">
         <article class="lp-example-card">
           <div class="lp-video-frame lp-video-frame-compact" id="lp-example-faq-frame">
             <video id="lp-example-faq" controls playsinline preload="metadata" poster="/assets/showcase/customer-qa.webp" aria-label="Customer question and answer example video">
@@ -74,6 +75,18 @@
           </div>
           <h3>Customer Q&amp;A</h3>
           <p>See how a business can explain a topic on camera.</p>
+        </article>
+        <article class="lp-example-card">
+          <div class="lp-video-frame lp-video-frame-compact" id="lp-example-product-frame">
+            <video id="lp-example-product" controls playsinline preload="metadata" poster="/assets/showcase/product-preview.webp" aria-label="Product preview example video">
+              <source src="/assets/showcase/product-preview.mp4" type="video/mp4">
+            </video>
+            <button class="lp-video-play lp-video-play-compact" type="button" data-play="lp-example-product" aria-label="Play product preview example">
+              <svg viewBox="0 0 24 24" width="20" height="20"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"></polygon></svg>
+            </button>
+          </div>
+          <h3>Product preview</h3>
+          <p>A finished video for a business product.</p>
         </article>
       </div>
     </div>
@@ -89,17 +102,6 @@
         <li><span class="lp-step-num">2</span><h3>Enter your exact script.</h3><p>An optional AI Copywriter may be available separately in your workspace. Review every draft before using it.</p></li>
         <li><span class="lp-step-num">3</span><h3>Review and confirm.</h3><p>Choose a format, then review workflow availability and the server-issued credit quote before confirming a render.</p></li>
       </ol>
-      <div class="lp-walkthrough">
-        <div class="lp-video-frame" id="lp-walkthrough-frame">
-          <video id="lp-walkthrough-video" controls playsinline preload="metadata" poster="/assets/showcase/how-to.webp" aria-label="LUX Video OS how-to video">
-            <source src="/assets/showcase/how-to.mp4" type="video/mp4">
-          </video>
-          <button class="lp-video-play" type="button" data-play="lp-walkthrough-video" aria-label="Play LUX Video OS how-to video">
-            <svg viewBox="0 0 24 24" width="28" height="28"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"></polygon></svg>
-          </button>
-        </div>
-        <p class="lp-hero-media-label">A guided look at creating a video in LUX Video OS.</p>
-      </div>
     </div>
   </section>
 
@@ -114,25 +116,6 @@
           <h3>Scripted presenter video</h3>
           <p>Choose a supported format, enter your script, then review availability and the current quote in Studio before rendering.</p>
         </article>
-      </div>
-    </div>
-  </section>
-
-  <section class="lp-video-section" aria-labelledby="lp-video-heading">
-    <div class="lp-section-inner lp-video-inner">
-      <div class="lp-video-frame">
-        <video id="lp-ceo-video" controls playsinline preload="metadata" poster="/assets/showcase/owner-kristian.webp" aria-label="Kristian welcome video">
-          <source src="/assets/showcase/owner-kristian.mp4" type="video/mp4">
-          <track kind="captions" src="/assets/showcase/owner-kristian.vtt" srclang="en" label="English captions">
-        </video>
-        <button class="lp-video-play" type="button" data-play="lp-ceo-video" aria-label="Play Kristian's owner video">
-          <svg viewBox="0 0 24 24" width="28" height="28"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"></polygon></svg>
-        </button>
-      </div>
-      <div class="lp-video-copy">
-        <p class="lp-eyebrow">From Kristian</p>
-        <h2 id="lp-video-heading">A welcome from Kristian</h2>
-        <p>Hear why LUX Video OS exists and how it helps businesses show up on video.</p>
       </div>
     </div>
   </section>
