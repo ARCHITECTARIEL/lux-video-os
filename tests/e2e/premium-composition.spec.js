@@ -21,7 +21,7 @@ test('unsupported Premium composition and separate talent controls are hidden wi
   await expect(page.locator('#premium-composition-options')).toBeHidden();
   await expect(page.locator('#studio-preview-card')).toBeHidden();
   await expect(page.locator('.cast-columns')).toBeHidden();
-  await expect(page.locator('.contract-limit-note').filter({ hasText: 'Backgrounds, layouts' })).toBeVisible();
+  await expect(page.locator('.contract-limit-note').filter({ hasText: 'on-screen captions with estimated timing' })).toBeVisible();
   await expect(page.locator('.contract-limit-note').filter({ hasText: 'Additional presenter' })).toBeVisible();
 });
 

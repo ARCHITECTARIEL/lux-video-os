@@ -9,6 +9,7 @@ import { mkdir, open, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob } from '../lib/video-os-private-blob.js';
 import { downloadProviderMedia, hashFile } from './media-finisher.js';
+import { preparePremiumPresenterFinish } from './premium-presenter-finishing.js';
 
 export const REMOTION_VERSION = '4.0.0';
 export const REMOTION_COMPOSITION_ID = 'lux-remotion-finisher';
@@ -64,18 +65,23 @@ export async function finishMediaWithRemotion(job, sourceUrl, dependencies = {})
 
   try {
     const sourceBytes = await download(sourceUrl, input);
-    const sourceDurationMs = (await inspectMedia(input)).durationMs;
+    const source = await inspectMedia(input);
+    const sourceDurationMs = source.durationMs;
     const startedAt = Date.now();
     const vf = buildRemotionFilterGraph(width, height, {
       presenterTitle: job.input?.avatar?.name || job.title,
       presenterSubtitle: 'LUX Video OS'
     });
 
+    const premium = await preparePremiumPresenterFinish(job, { width, height, source, workdir });
+    const filters = premium
+      ? [...premium.inputs, '-filter_complex', `[0:v]${vf},${premium.videoFilter}[vout];${premium.audioFilter}`, '-map', '[vout]', '-map', '[aout]']
+      : ['-vf', vf];
     await runner([
       '-y', '-i', input,
-      '-vf', vf,
+      ...filters,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
-      '-c:a', 'copy',
+      ...(premium ? ['-c:a', 'aac', '-b:a', '160k', '-shortest'] : ['-c:a', 'copy']),
       '-movflags', '+faststart',
       output
     ]);

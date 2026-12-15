@@ -122,7 +122,7 @@ test('tier switching preserves separate drafts and Premium hides unsupported con
   await page.locator('#premium-title').fill('Premium draft');
   await page.locator('#script-input').fill('Premium words stay separate.');
   await page.locator(`[data-premium-identity-id="${READY_ID}"]`).click();
-  await expect(page.locator('.contract-limit-note').filter({ hasText: 'Backgrounds, layouts' })).toBeVisible();
+  await expect(page.locator('.contract-limit-note').filter({ hasText: 'on-screen captions with estimated timing' })).toBeVisible();
   await expect(page.locator('#premium-composition-enabled')).toBeHidden();
   await expect(page.locator('#studio-preview-card')).toBeHidden();
   await page.locator('#standard-tab').click();

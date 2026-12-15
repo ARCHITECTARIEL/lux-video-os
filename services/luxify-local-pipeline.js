@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { AI_DISCLOSURE_TEXT, ASPECTS, CLIP_CAP_USD, parseAvatarConsent, CLIP_SHOT_MODELS, FONT_PRESETS, HEYGEN_AVATAR_USD_PER_SECOND, SHOT_MODELS, VIDEO_CAP_USD } from '../lib/luxify-local-brief.js';
 import { buildCues, bugFilter, cardsAss, subtitleMaxChars, subtitleTop, scaleCube, disclosureFilters, endCardGraph, kineticFilters, kineticFitWarnings, kineticWarnings, subtitleFilters, themeTokens, toSrt, toVtt, wavDurationSeconds } from './luxify-local-overlays.js';
 import { cinematicFinishingFilterGraph } from './media-finisher.js';
+import { ffFilterPath } from './ffmpeg-filter-path.js';
 import { RUNWAY_MAX_DATA_URI_BYTES, RUNWAY_USD_PER_CREDIT, awaitRunwayTask, buildRunwayRequest, createRunwayTask, imageFileToDataUri, resumeRunwayTask } from './runway-models.js';
 
 export const REQUIRED_FILTERS = Object.freeze(['drawtext', 'xfade', 'sidechaincompress', 'loudnorm', 'lut3d', 'overlay']);
@@ -320,15 +321,7 @@ export function resolveFfmpeg(explicit, env = process.env) {
   throw fail(`No ffmpeg with the required filters (${REQUIRED_FILTERS.join(', ')}) was found. Pass --ffmpeg <path>. ffmpeg-static lacks drawtext.`, 'FFMPEG_UNAVAILABLE');
 }
 
-// QA M2: escape a file path used as an unquoted filter option value. Two
-// levels: the option parser (\ ' :) and then the filtergraph parser
-// (\ ' [ ] , ;). Windows separators become '/', so `C:\x` -> `C\\:/x`.
-export function ffFilterPath(path, platform = process.platform) {
-  let value = String(path);
-  if (platform === 'win32' || /^[A-Za-z]:\\/.test(value)) value = value.replace(/\\/g, '/');
-  const level1 = value.replace(/[\\':]/g, ch => `\\${ch}`);
-  return level1.replace(/[\\'[\],;]/g, ch => `\\${ch}`);
-}
+export { ffFilterPath };
 
 // QA L1: never overwrite. `-n` alone is not enough (ffmpeg 7 exits 0 when it
 // refuses an existing output), so the output (last arg) is checked first and

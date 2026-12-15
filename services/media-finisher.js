@@ -11,6 +11,7 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { assertAllowedMediaUrl, assertPublicDns } from '../lib/video-os-security.js';
 import { PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob } from '../lib/video-os-private-blob.js';
+import { preparePremiumPresenterFinish } from './premium-presenter-finishing.js';
 
 const boundedNumber = (value, fallback, minimum, maximum) => Math.min(maximum, Math.max(minimum, Number.isFinite(Number(value)) ? Number(value) : fallback));
 const maxBytes = () => boundedNumber(process.env.VIDEO_OS_MAX_SOURCE_BYTES, 250_000_000, 1_000_000, 500_000_000);
@@ -145,10 +146,16 @@ export async function finishMedia(job, sourceUrl, dependencies = {}) {
     const putBlob = dependencies.putPrivateBlob || putPrivateBlob;
     const runner = dependencies.runFfmpeg || runFfmpeg;
     const sourceBytes = await download(sourceUrl, input);
-      const sourceDurationMs = (await inspectMedia(input)).durationMs;
+    const source = await inspectMedia(input);
+    const sourceDurationMs = source.durationMs;
     const startedAt = Date.now();
     const vf = cinematicFinishingFilterGraph(width, height);
-    await runner(['-y', '-i', input, '-f', 'lavfi', '-i', 'sine=frequency=196:sample_rate=48000', '-filter_complex', `${vf}[vout];[1:a]volume=0.025[music];[0:a][music]amix=inputs=2:duration=first:dropout_transition=1[aout]`, '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', output]);
+    const premium = await preparePremiumPresenterFinish(job, { width, height, source, workdir });
+    const inputs = premium?.inputs ?? ['-f', 'lavfi', '-i', 'sine=frequency=196:sample_rate=48000'];
+    const graph = premium
+      ? `${vf},${premium.videoFilter}[vout];${premium.audioFilter}`
+      : `${vf}[vout];[1:a]volume=0.025[music];[0:a][music]amix=inputs=2:duration=first:dropout_transition=1[aout]`;
+    await runner(['-y', '-i', input, ...inputs, '-filter_complex', graph, '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', output]);
     const [info, sha256] = await Promise.all([stat(output), hashFile(output)]);
     // A zero-exit-code FFmpeg process is not proof of a usable result -- a
     // disk-full write, a killed-after-open process, or a degenerate filter

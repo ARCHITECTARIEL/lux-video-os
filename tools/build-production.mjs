@@ -12,6 +12,7 @@ import { identityEnrollmentHashWorkflowMetadata, identityEnrollmentExtractionWor
 import { writeReleaseBuildManifest, assertProductionWorkflowBoundary, captureSourceIdentity, assertStableDatabase, assertUnchangedBuildSource, quarantineBuildOutput, assertNoDefaultBuildOutput } from './release-build-manifest.mjs';
 import { assertDiagnosticBuildInputs, diagnosticChangedPaths, diagnosticDatabaseEvidence } from './db-binding-diagnostic-build-policy.mjs';
 import { stampWorkspaceGitIdentity } from './release-git-identity.mjs';
+import { stagePresenterFont } from './stage-presenter-font.mjs';
 import { assertStepFunctionFfmpeg } from './assert-step-ffmpeg.mjs';
 import { FFMPEG_LINUX_ARCHES, FFMPEG_LINUX_BINS, FFMPEG_LINUX_RELEASE } from '../services/ffmpeg-linux-bins.js';
 
@@ -150,6 +151,9 @@ if (target === 'production') await stampWorkspaceGitIdentity(fileURLToPath(works
 await stageWorkflowFfmpeg(workflowStepFunction);
 await stageHeygenRuntimeFiles(fileURLToPath(root), fileURLToPath(workflowStepFunction), { bundled: true });
 await stageHeygenRuntimeFiles(fileURLToPath(root), fileURLToPath(workspaceFunction));
+for (const functionRoot of [workflowStepFunction, workspaceFunction]) {
+  await stagePresenterFont(root, functionRoot);
+}
 
 const manifest = JSON.parse(await readFile(workflowManifest, 'utf8'));
 const registeredWorkflowId = manifest.workflows?.['workflows/video-render.js']?.videoRenderWorkflow?.workflowId;
