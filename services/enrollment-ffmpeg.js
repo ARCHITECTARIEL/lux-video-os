@@ -12,6 +12,7 @@ import { FFMPEG_LINUX_BINS } from './ffmpeg-linux-bins.js';
 const inflightCopies = new Map();
 const warmCopies = new Map();
 const announcedBinaries = new Set();
+let renderFfmpegPromise;
 
 function unique(values) {
   const seen = new Set();
@@ -166,6 +167,20 @@ export async function resolveEnrollmentFfmpeg({
     return binary;
   }
   return undefined;
+}
+
+export function resolveRenderFfmpeg() {
+  // Vercel places the architecture-specific binary beside the Workflow bundle.
+  renderFfmpegPromise ??= resolveEnrollmentFfmpeg({ override: process.env.FFMPEG_BIN, moduleUrl: import.meta.url })
+    .then(binary => {
+      if (!binary) throw unavailable('Render media processing is unavailable.');
+      return binary;
+    })
+    .catch(error => {
+      renderFfmpegPromise = undefined;
+      throw error;
+    });
+  return renderFfmpegPromise;
 }
 
 async function smokeTestExecutable(binary, machine, { spawnImpl, log }) {
