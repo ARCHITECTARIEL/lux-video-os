@@ -96,6 +96,111 @@ test('authorized owner sees real overview stats and can switch tabs', async ({ p
   await expect(page.locator('#accounts-table')).toContainText('proof@example.test');
 });
 
+test('admin loads Luxify look review on demand, with separate staff authentication', async ({ page }) => {
+  await stubAdminApi(page);
+  const actions = [];
+  await page.route('**/api/video-os-lite/luxify-consent', async (route) => {
+    actions.push(route.request().postDataJSON().action);
+    return route.fulfill({ status: 401, json: { ok: false, error: 'Sign in to continue.' } });
+  });
+  await page.route('**/api/video-os-lite/session', route => route.fulfill({ json: { ok: true } }));
+  await page.goto('/admin-console.html');
+  await expect(page.locator('#admin-content')).toBeVisible();
+  await expect(page.locator('#luxify-review-frame iframe')).toHaveCount(0);
+  expect(actions).toEqual([]);
+
+  await page.getByRole('tab', { name: 'Luxify look review' }).click();
+  const staff = page.frameLocator('iframe[title="Luxify staff approval"]');
+  await expect(staff.locator('#status')).toContainText('Sign in as a Lux workspace user');
+  await expect(staff.getByRole('button', { name: 'Approve look' })).toBeHidden();
+  expect(actions).toEqual(['staff-context']);
+  await page.screenshot({ path: test.info().outputPath('luxify-admin-desktop.png'), animations: 'disabled' });
+
+  await page.locator('#admin-sign-out').click();
+  await expect(page.locator('#admin-denied')).toBeVisible();
+  await expect(page.locator('#luxify-review-frame iframe')).toHaveCount(0);
+});
+
+test('admin sign-in can be retried when the access check fails after login', async ({ page }) => {
+  let submitted = false;
+  await page.route('**/api/video-os-lite/admin?operation=overview', (route) => route.fulfill({
+    status: submitted ? 503 : 401,
+    json: { ok: false, error: 'Could not verify admin access.' },
+  }));
+  await page.route('**/api/video-os-lite/admin-login', (route) => {
+    submitted = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/admin-console.html');
+  await page.locator('#admin-login-username').fill('fixture-admin');
+  await page.locator('#admin-login-password').fill('fixture-password');
+  await page.locator('#admin-login-submit').click();
+  await expect(page.locator('#admin-login-status')).toContainText('Try signing in again');
+  await expect(page.locator('#admin-login-submit')).toBeEnabled();
+  await expect(page.locator('#admin-content')).toBeHidden();
+  await expect(page.locator('#luxify-review-frame iframe')).toHaveCount(0);
+});
+
+test('Luxify staff refreshes a self-grant, retries failed look checks, and clears stale look state', async ({ page }, testInfo) => {
+  await stubAdminApi(page);
+  let granted = false;
+  let checks = 0;
+  const actions = [];
+  await page.route('**/api/video-os-lite/luxify-consent', async (route) => {
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    const ok = data => route.fulfill({ json: { ok: true, ...data } });
+    if (body.action === 'staff-context') return ok({ isCeo: true, ceoEmailVerified: true, canManageStaff: true, hasStaffGrant: granted });
+    if (body.action === 'list-staff') return ok({ grants: [] });
+    if (body.action === 'staff-lookup') {
+      if (body.email === 'owner@example.test') return ok({ accountId: 'fixture-owner', emailVerified: true });
+      return ok({ accountId: 'fixture-subject', accountRef: 'subject', identities: [{ identityId: 'look-fixture', displayName: 'Pilot presenter', lookRef: 'presenter' }] });
+    }
+    if (body.action === 'grant-staff') { granted = true; return ok({}); }
+    if (body.action === 'list-look-approvals') return ok({ approvals: [] });
+    if (body.action === 'check-capability') {
+      checks++;
+      if (checks === 1) return route.fulfill({ status: 503, json: { ok: false, error: 'Capability check unavailable. Try again.' } });
+      return ok({ eligible: true, avatarType: 'photo_avatar', evidenceRef: 'proof', expiresAt: '2027-01-02T12:00:00Z' });
+    }
+    if (body.action === 'approve-look') return ok({});
+    return route.fulfill({ status: 400, json: { ok: false, error: 'Unexpected fixture action' } });
+  });
+  await page.goto('/admin-console.html');
+  await page.getByRole('tab', { name: 'Luxify look review' }).click();
+  const staff = page.frameLocator('iframe[title="Luxify staff approval"]');
+  await staff.locator('#staff-email').fill('owner@example.test');
+  await staff.locator('#explicit-grant').check();
+  await staff.locator('#grant-staff').click();
+  await expect(staff.locator('#status')).toContainText('Staff access granted.');
+  await staff.locator('#subject-email').fill('presenter@example.test');
+  await staff.locator('#find-subject').click();
+  const check = staff.locator('#check-capability');
+  await expect(check).toBeEnabled();
+  await check.click();
+  await expect(staff.locator('#status')).toContainText('Try again.');
+  await expect(check).toBeEnabled();
+  await check.click();
+  await expect(staff.locator('#capability-result')).toContainText('Eligible for Luxify');
+  const frame = page.locator('iframe[title="Luxify staff approval"]');
+  const fitsPanel = () => frame.evaluate(el => el.contentDocument.documentElement.scrollHeight <= el.clientHeight + 1);
+  await expect.poll(fitsPanel).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('verified-look-review-desktop.png'), animations: 'disabled', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(staff.locator('#approve-look')).toBeEnabled();
+  await expect.poll(fitsPanel).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('verified-look-review-mobile.png'), animations: 'disabled', fullPage: true });
+  await staff.locator('#approve-look').click();
+  await expect(staff.locator('#status')).toContainText('Look approved');
+  expect(actions.find(x => x.action === 'approve-look')).toEqual({ action: 'approve-look', accountId: 'fixture-subject', identityId: 'look-fixture' });
+
+  await staff.locator('#subject-email').fill('another@example.test');
+  await expect(staff.locator('#capability-result')).toHaveText('');
+  await expect(staff.locator('#approve-look')).toBeDisabled();
+});
+
 test('the billing ledger shows a credit grant\'s note, and a real dash for a transaction with none', async ({ page }) => {
   await stubAdminApi(page);
   await page.goto('/admin-console.html');

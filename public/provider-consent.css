@@ -14,3 +14,17 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 :focus-visible { outline: 3px solid #2458d3; outline-offset: 3px; }
 #status { min-height: 26px; color: #7a4e08; font-weight: 600; }
 .fine { color: #566377; font-size: 12px; }
+.luxify-staff[data-embedded] main { margin-block: 16px; box-shadow: none; }
+.luxify-staff label:not(.affirm) { display: block; font-weight: 650; }
+.luxify-staff input[type=email], .luxify-staff select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 6px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid #aebcce;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}

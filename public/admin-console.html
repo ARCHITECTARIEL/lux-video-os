@@ -47,6 +47,7 @@
       <nav class="admin-tabs" role="tablist" aria-label="Admin sections">
         <button type="button" role="tab" aria-selected="true" data-admin-tab="overview">Overview</button>
         <button type="button" role="tab" aria-selected="false" data-admin-tab="activity">Activity</button>
+        <button id="tab-luxify" type="button" role="tab" aria-selected="false" aria-controls="panel-luxify" data-admin-tab="luxify">Luxify look review</button>
         <button type="button" role="tab" aria-selected="false" data-admin-tab="jobs">Jobs</button>
         <button type="button" role="tab" aria-selected="false" data-admin-tab="attention">Needs attention</button>
         <button type="button" role="tab" aria-selected="false" data-admin-tab="accounts">Accounts</button>
@@ -175,6 +176,13 @@
           </table>
         </div>
         <p id="testers-empty" class="inline-empty" hidden>No external testers registered yet.</p>
+      </section>
+
+      <section id="panel-luxify" class="admin-panel" role="tabpanel" aria-labelledby="tab-luxify" hidden>
+        <div class="luxify-admin-toolbar">
+          <a class="button quiet compact" href="/luxify-staff" target="_blank" rel="noopener">Open review in a separate tab</a>
+        </div>
+        <div id="luxify-review-frame"></div>
       </section>
 
       <section id="panel-billing" class="admin-panel" role="tabpanel" hidden>
