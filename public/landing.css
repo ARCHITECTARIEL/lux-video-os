@@ -110,17 +110,60 @@
 }
 .lp-hero .lp-eyebrow { color: #c7d2e8; }
 .lp-hero .lp-eyebrow::before { background: linear-gradient(90deg, #c7d2e8, #6f7cae); }
-.lp-hero h1 { margin: 0; color: #fff; font-size: clamp(30px, 4vw, 46px); }
+.lp-hero h1 { margin: 0; color: #fff; font-size: clamp(30px, 4vw, 46px); font-weight: 780; letter-spacing: -.015em; }
 .lp-hero-sub { margin: 18px 0 0; max-width: 520px; color: #c4cbdc; font-size: 16px; line-height: 1.6; }
 .lp-hero-sub strong { color: #fff; }
 .lp-hero-actions { display: flex; gap: 12px; margin-top: 30px; flex-wrap: wrap; }
 .lp-hero-note { margin-top: 16px; color: #8b93a8; font-size: 12px; }
-.lp-hero .button.secondary { border-color: rgba(255, 255, 255, .35); background: transparent; color: #fff; }
+.lp-hero .button.secondary { display: inline-flex; align-items: center; gap: 9px; border-color: rgba(255, 255, 255, .35); background: transparent; color: #fff; }
 .lp-hero .button.secondary:hover { background: rgba(255, 255, 255, .1); }
+.lp-hero .button.secondary svg { flex: none; color: #c7d2e8; }
+/* Lift + glow on the one action that matters, so the hero's new polish
+   reinforces the primary CTA instead of just decorating around it. */
+.lp-hero .button.primary { transition: transform .25s cubic-bezier(.16, 1, .3, 1), box-shadow .25s ease; }
+.lp-hero .button.primary:hover { transform: translateY(-2px); box-shadow: 0 14px 32px -10px rgba(58, 97, 232, .65); }
 
-.lp-hero-media { display: flex; flex-direction: column; gap: 10px; }
-.lp-hero-media .lp-video-frame { box-shadow: 0 20px 60px -20px rgba(3, 6, 30, .6); }
-.lp-hero-media-label { margin: 0; color: #9fa8c4; font-size: 12px; text-align: center; }
+/* Entrance choreography: one quiet, staggered rise for the hero's own
+   content on load -- skipped entirely under reduced motion, where every
+   element simply starts in its resting (final) state. */
+@media not (prefers-reduced-motion: reduce) {
+  .lp-hero-copy > *, .lp-hero-media { animation: lp-rise-in .7s cubic-bezier(.16, 1, .3, 1) both; }
+  .lp-hero-copy > *:nth-child(1) { animation-delay: .05s; }
+  .lp-hero-copy > *:nth-child(2) { animation-delay: .16s; }
+  .lp-hero-copy > *:nth-child(3) { animation-delay: .28s; }
+  .lp-hero-copy > *:nth-child(4) { animation-delay: .4s; }
+  .lp-hero-copy > *:nth-child(5) { animation-delay: .5s; }
+  .lp-hero-media { animation-duration: .85s; animation-delay: .35s; }
+}
+@keyframes lp-rise-in {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Backlight: a soft, slow-breathing glow behind the hero video frame,
+   rhyming with the silk shader's own 7s ripple cadence without needing to
+   touch the canvas itself. Pure CSS -- no new dependency, and the frame
+   reads exactly the same with the glow frozen under reduced motion. */
+.lp-hero-media { position: relative; display: flex; flex-direction: column; gap: 10px; }
+.lp-hero-media::before {
+  content: '';
+  position: absolute;
+  inset: -14% -12%;
+  z-index: 0;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(100, 130, 255, .55), rgba(100, 130, 255, .16) 55%, transparent 75%);
+  filter: blur(48px);
+  opacity: .7;
+}
+@media not (prefers-reduced-motion: reduce) {
+  .lp-hero-media::before { animation: lp-backlight-pulse 7s ease-in-out infinite; }
+}
+@keyframes lp-backlight-pulse {
+  0%, 100% { opacity: .5; transform: scale(.96); }
+  50% { opacity: .85; transform: scale(1.05); }
+}
+.lp-hero-media .lp-video-frame { position: relative; z-index: 1; box-shadow: 0 20px 60px -20px rgba(3, 6, 30, .6); }
+.lp-hero-media-label { position: relative; z-index: 1; margin: 0; color: #9fa8c4; font-size: 12px; text-align: center; }
 
 /* CEO video */
 .lp-video-inner { display: grid; grid-template-columns: 1fr 1.15fr; gap: 48px; align-items: center; }
