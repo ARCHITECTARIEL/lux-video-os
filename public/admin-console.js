@@ -9,6 +9,8 @@ const node = (tag, className, text) => {
 
 const ADMIN_BASE = '/api/video-os-lite/admin';
 const panelData = { overview: null, activity: null, jobs: null, attention: null, accounts: null, testers: null, billing: null };
+let adminAuthenticated = false;
+let luxifyReviewResize = null;
 let currentTimelineJob = null;
 let activityOffset = 0;
 const ACTIVITY_PAGE_SIZE = 50;
@@ -664,7 +666,38 @@ async function resolveCurrentJob() {
   }
 }
 
+function clearLuxifyReview() {
+  luxifyReviewResize?.disconnect();
+  luxifyReviewResize = null;
+  $('#luxify-review-frame').replaceChildren();
+}
+
+function loadLuxifyReview(force) {
+  const host = $('#luxify-review-frame');
+  if (!adminAuthenticated || (host.firstElementChild && !force)) return;
+  clearLuxifyReview();
+  const frame = node('iframe', 'luxify-admin-frame');
+  frame.title = 'Luxify staff approval';
+  frame.src = '/luxify-staff.html';
+  frame.addEventListener('load', () => {
+    if (host.firstElementChild !== frame) return;
+    luxifyReviewResize?.disconnect();
+    const review = frame.contentDocument?.querySelector('main');
+    if (!review) return;
+    const fit = () => { frame.style.height = `${review.offsetTop + review.offsetHeight + 18}px`; };
+    luxifyReviewResize = new ResizeObserver(fit);
+    luxifyReviewResize.observe(review);
+    fit();
+  });
+  host.append(frame);
+}
+
 async function loadPanel(name, force = false) {
+  if (name === 'luxify') {
+    loadLuxifyReview(force);
+    setStatus('');
+    return;
+  }
   if (panelData[name] && !force) return;
   setStatus('Loading…');
   try {
@@ -768,6 +801,8 @@ function bindStaticListeners() {
 }
 
 async function adminSignOut() {
+  adminAuthenticated = false;
+  clearLuxifyReview();
   try {
     await postJson('/api/video-os-lite/session', {});
   } catch {}
@@ -790,29 +825,33 @@ async function adminLogin(event) {
   try {
     await postJson('/api/video-os-lite/admin-login', { username, password });
     $('#admin-denied').hidden = true;
-    await checkAuthAndReveal();
+    if (!await checkAuthAndReveal()) status.textContent = 'Admin access could not be verified. Try signing in again.';
   } catch (error) {
     status.textContent = error.message || 'Sign-in failed.';
+  } finally {
     submit.disabled = false;
   }
 }
 
 async function checkAuthAndReveal() {
+  adminAuthenticated = false;
+  clearLuxifyReview();
+  $('#admin-content').hidden = true;
   try {
     await getJson(`${ADMIN_BASE}?operation=overview`);
   } catch (error) {
-    if (error.status === 401) {
-      $('#admin-denied').hidden = false;
-      $('#admin-auth-state').textContent = 'Signed out';
-      $('#admin-auth-state').dataset.state = 'error';
-      return;
-    }
-    setStatus(error.message || 'Could not reach the admin API.', true);
+    $('#admin-denied').hidden = false;
+    $('#admin-auth-state').textContent = [401, 403].includes(error.status) ? 'Signed out' : 'Access unavailable';
+    $('#admin-auth-state').dataset.state = 'error';
+    if (![401, 403].includes(error.status)) setStatus(error.message || 'Could not reach the admin API.', true);
+    return false;
   }
+  adminAuthenticated = true;
   $('#admin-auth-state').textContent = 'Owner access';
   $('#admin-auth-state').dataset.state = 'signed-in';
   $('#admin-content').hidden = false;
   activateTab('overview');
+  return true;
 }
 
 async function init() {
