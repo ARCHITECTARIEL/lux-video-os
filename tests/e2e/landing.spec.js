@@ -32,7 +32,7 @@ test('landing page renders conservative workflow and credit copy with working si
   await expect(page.getByRole('link', { name: 'Sign in to review your workspace' })).toHaveAttribute('href', '/?signin=1');
   expect((await request.get('/?signin=1')).ok()).toBe(true);
 
-  await expect(page.locator('.lp-example-card')).toHaveCount(1);
+  await expect(page.locator('.lp-example-card')).toHaveCount(2);
   await expect(page.locator('.lp-tier-card')).toHaveCount(1);
   await expect(page.locator('.lp-price-card')).toHaveCount(0);
   await expect(page.locator('body')).toContainText('Rendering requires credits; no complimentary render or automatic trial credits are included.');
@@ -50,13 +50,12 @@ test('landing page renders conservative workflow and credit copy with working si
   await expect(page.locator('#auth-modal-title')).toHaveText('Welcome back');
 });
 
-test('Welcome videos use the new media and the owner video includes captions', async ({ page, request }) => {
+test('Welcome videos use the new media and the hero video includes captions', async ({ page, request }) => {
   await page.goto('/landing.html');
   const media = [
-    ['lp-hero-video', 'product-preview', 'Product preview video'],
+    ['lp-hero-video', 'owner-kristian', "Kristian welcome video"],
     ['lp-example-faq', 'customer-qa', 'Customer question and answer example video'],
-    ['lp-walkthrough-video', 'how-to', 'LUX Video OS how-to video'],
-    ['lp-ceo-video', 'owner-kristian', 'Kristian welcome video'],
+    ['lp-example-product', 'product-preview', 'Product preview example video'],
   ];
   for (const [id, basename, accessibleName] of media) {
     const video = page.locator(`#${id}`);
@@ -67,7 +66,7 @@ test('Welcome videos use the new media and the owner video includes captions', a
     expect((await request.get(`/assets/showcase/${basename}.webp`)).ok()).toBe(true);
     expect((await request.get(`/assets/showcase/${basename}.mp4`)).ok()).toBe(true);
   }
-  await expect(page.locator('#lp-ceo-video track')).toHaveAttribute('src', '/assets/showcase/owner-kristian.vtt');
+  await expect(page.locator('#lp-hero-video track')).toHaveAttribute('src', '/assets/showcase/owner-kristian.vtt');
   expect((await request.get('/assets/showcase/owner-kristian.vtt')).ok()).toBe(true);
 });
 
@@ -91,9 +90,9 @@ test('nav "How it works" link scrolls to the steps section', async ({ page }) =>
   await expect(page.locator('#how-it-works')).toBeInViewport();
 });
 
-test('nav "Q&A example" link scrolls to the example section', async ({ page }) => {
+test('nav "Examples" link scrolls to the example section', async ({ page }) => {
   await page.goto('/landing.html');
-  await page.locator('.lp-nav-links a', { hasText: 'Q&A example' }).click();
+  await page.locator('.lp-nav-links a', { hasText: 'Examples' }).click();
   await expect(page.locator('#examples')).toBeInViewport();
 });
 
