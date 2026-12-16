@@ -23,11 +23,13 @@ import {
   configuredLuxifyCredits,
   configuredLuxifyResolutions,
   issueLuxifyQuote,
-  protectedLuxifyStagingOrigin,
 } from '../../lib/luxify-quote.js';
+import {
+  canonicalLuxifyLiveOrigin, LUXIFY_APPLICATION_PROJECT_ID, LUXIFY_LIVE_FRESH_BINDING_ENV,
+  luxifyBrowserOriginAllowed, protectedLuxifyStagingOrigin,
+} from '../../lib/luxify-origin.js';
 import { handleOptions, readJson, send, sessionFromRequest } from '../../lib/video-os-account.js';
 import { logOpsEvent } from '../../lib/ops-log.js';
-import { browserOriginAllowed } from '../../lib/vercel-staging-origin.js';
 import {
   assertPinnedHeygenSpaceAnchorProjection,
   loadPinnedHeygenSpaceAnchorProjection,
@@ -42,7 +44,6 @@ const PROVIDER_ID = /^[A-Za-z0-9_.:-]{1,255}$/;
 const ELIGIBILITY_REVISION = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MEDIA_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const CREDENTIAL_FINGERPRINT_DOMAIN = Buffer.from('LUX_VIDEO_OS\0HEYGEN_CREDENTIAL_KEY\0V1\0', 'utf8');
-const LUXIFY_APPLICATION_PROJECT_ID = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
 const RUNTIME_REASONS = new Set([
   'provider_config_unavailable',
   'provider_timeout_invalid',
@@ -84,10 +85,7 @@ function routeError(code, message, statusCode = 400, failureCategory = 'VALIDATI
 }
 
 function assertTransport(req, env, { json = false } = {}) {
-  if (!browserOriginAllowed(req.headers, env, {
-    staged: env.VIDEO_OS_STAGING_LUXIFY_ORIGIN === 'true',
-    allowMissingOrigin: !json,
-  })) {
+  if (!luxifyBrowserOriginAllowed(req.headers, env, { allowMissingOrigin: !json })) {
     throw routeError('origin_not_allowed', 'Origin not allowed.', 403);
   }
   if (json && String(req.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -174,12 +172,12 @@ function enabledRuntimeFlag(env, name) {
   return String(env?.[name] || '').trim().toLowerCase() === 'true';
 }
 
-async function stagedProviderQualified(accountId, env, { loadRetainedMarker, resolveStagedBinding, assertStagedBinding }) {
-  if (!protectedLuxifyStagingOrigin(env) || env.VERCEL_PROJECT_ID !== LUXIFY_APPLICATION_PROJECT_ID
+async function retainedProviderQualified(accountId, env, { loadRetainedMarker, resolveRetainedBinding, assertRetainedBinding }) {
+  if (env.VERCEL_PROJECT_ID !== LUXIFY_APPLICATION_PROJECT_ID
     || !accountId || String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() !== accountId) return false;
   try {
     if (!await loadRetainedMarker()) return false;
-    const binding = await assertStagedBinding(await resolveStagedBinding({ accountId }));
+    const binding = await assertRetainedBinding(await resolveRetainedBinding({ accountId }));
     return binding?.provider === 'heygen' && binding.scopeType === 'space'
       && binding.environment === 'production' && binding.projectId === LUXIFY_APPLICATION_PROJECT_ID
       && binding.applicationAccountId === accountId;
@@ -195,8 +193,8 @@ export async function defaultLuxifyRuntimePreflight({
   loadQualificationEvidence = loadPinnedHeygenSpaceAnchorProjection,
   assertQualificationEvidence = assertPinnedHeygenSpaceAnchorProjection,
   loadRetainedMarker = loadPinnedHeygenSpaceMarkerManifest,
-  resolveStagedBinding = async input => (await import('../../db/heygen-space-binding-repository.js')).resolveFreshHeygenSpaceBinding(input),
-  assertStagedBinding = async binding => (await import('../../db/heygen-space-binding-repository.js')).assertFreshHeygenSpaceBinding(binding),
+  resolveRetainedBinding = async input => (await import('../../db/heygen-space-binding-repository.js')).resolveFreshHeygenSpaceBinding(input),
+  assertRetainedBinding = async binding => (await import('../../db/heygen-space-binding-repository.js')).assertFreshHeygenSpaceBinding(binding),
 } = {}) {
   const reasons = [];
   const credential = configuredCredential(env);
@@ -215,10 +213,12 @@ export async function defaultLuxifyRuntimePreflight({
   if (!enabledRuntimeFlag(env, 'VIDEO_OS_DURABLE_WORKFLOW_ENABLED')) reasons.push('durable_workflow_disabled');
   if (!enabledRuntimeFlag(env, 'VIDEO_OS_HOSTED_FINISHING_ENABLED')) reasons.push('hosted_finishing_disabled');
 
-  if (env?.VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING === 'true') {
-    if (!credential || (!reasons.length && !await stagedProviderQualified(accountId, env, {
-      loadRetainedMarker, resolveStagedBinding, assertStagedBinding,
-    }))) reasons.push('provider_qualification_unavailable');
+  const liveFreshBinding = env?.[LUXIFY_LIVE_FRESH_BINDING_ENV] === 'true';
+  if (liveFreshBinding || env?.VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING === 'true') {
+    const allowedOrigin = liveFreshBinding ? canonicalLuxifyLiveOrigin(env) : protectedLuxifyStagingOrigin(env);
+    if (!credential || (!reasons.length && (!allowedOrigin || !await retainedProviderQualified(accountId, env, {
+      loadRetainedMarker, resolveRetainedBinding, assertRetainedBinding,
+    })))) reasons.push('provider_qualification_unavailable');
   } else if (!credential || typeof loadQualificationEvidence !== 'function' || typeof assertQualificationEvidence !== 'function') {
     reasons.push('provider_qualification_unavailable');
   } else {

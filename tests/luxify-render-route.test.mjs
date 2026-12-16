@@ -260,6 +260,27 @@ test('LUXIFY staging submit uses the protected host and preserves the quoted res
   assert.equal(rejected.reservations.length, 0);
 });
 
+test('LUXIFY live marker submit requires the canonical production host before reserving credits', async () => {
+  const environment = {
+    ...ENV, VERCEL_ENV: 'production', VERCEL_PROJECT_ID: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
+    VERCEL_URL: 'generated-preview-team.vercel.app', VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING: 'true',
+  };
+  const denied = state();
+  await assert.rejects(handleLuxifyRender(
+    request({ host: environment.VERCEL_URL }), response(), { accountId: ACCOUNT }, body(), 'cross-host',
+    dependencies(denied, { environment }),
+  ), { statusCode: 403, code: 'origin_not_allowed' });
+  assert.equal(denied.projectReads.length, 0);
+  assert.equal(denied.reservations.length, 0);
+
+  const accepted = state();
+  const res = response();
+  await handleLuxifyRender(request({ host: new URL(ENV.VIDEO_OS_PUBLIC_ORIGIN).host }), res,
+    { accountId: ACCOUNT }, body(), 'canonical-host', dependencies(accepted, { environment }));
+  assert.equal(res.statusCode, 202);
+  assert.equal(accepted.reservations.length, 1);
+});
+
 test('saved-project drift and client provider fields fail before reservation', async () => {
   let observed = state();
   await assert.rejects(

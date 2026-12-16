@@ -398,8 +398,8 @@ test('staging preflight requires the reviewed retained marker and a fresh verifi
     env,
     accountId: ACCOUNT,
     loadRetainedMarker: async () => { calls.push('marker'); return { reviewed: true }; },
-    resolveStagedBinding: async input => { calls.push(input); return binding; },
-    assertStagedBinding: value => { calls.push('verified'); assert.equal(value, binding); return value; },
+    resolveRetainedBinding: async input => { calls.push(input); return binding; },
+    assertRetainedBinding: value => { calls.push('verified'); assert.equal(value, binding); return value; },
     loadQualificationEvidence: async () => { legacyReads++; return approvedEvidenceFor(); },
     assertQualificationEvidence: evidence => evidence,
   };
@@ -422,10 +422,10 @@ test('staging preflight requires the reviewed retained marker and a fresh verifi
 
   for (const patch of [
     { loadRetainedMarker: async () => null },
-    { resolveStagedBinding: async () => { throw new Error('Provider key details must never escape.'); } },
-    { assertStagedBinding: () => { throw new Error('Unverified binding'); } },
-    { assertStagedBinding: value => ({ ...value, applicationAccountId: 'another-account' }) },
-    { assertStagedBinding: value => ({ ...value, environment: 'preview' }) },
+    { resolveRetainedBinding: async () => { throw new Error('Provider key details must never escape.'); } },
+    { assertRetainedBinding: () => { throw new Error('Unverified binding'); } },
+    { assertRetainedBinding: value => ({ ...value, applicationAccountId: 'another-account' }) },
+    { assertRetainedBinding: value => ({ ...value, environment: 'preview' }) },
   ]) {
     const denied = await defaultLuxifyRuntimePreflight({ ...options, ...patch });
     assert.deepEqual(denied, { ready: false, reasons: ['provider_qualification_unavailable'] });
@@ -435,6 +435,79 @@ test('staging preflight requires the reviewed retained marker and a fresh verifi
     ...options, env: { ...env, VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING: undefined },
   }), { ready: true, reasons: [] });
   assert.equal(legacyReads, 1);
+});
+
+test('canonical production preflight opts into a fresh retained marker for the pinned workspace', async () => {
+  const projectId = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
+  const env = runtimeEnv({
+    VIDEO_OS_PUBLIC_ORIGIN: ORIGIN, VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING: 'true',
+    VERCEL_ENV: 'production', VERCEL_PROJECT_ID: projectId, VERCEL_URL: 'generated-preview-team.vercel.app',
+    [LUXIFY_ACCOUNT_PIN_ENV]: ACCOUNT,
+  });
+  const binding = { provider: 'heygen', scopeType: 'space', environment: 'production', projectId, applicationAccountId: ACCOUNT };
+  const calls = [];
+  let legacyReads = 0;
+  const options = {
+    env, accountId: ACCOUNT,
+    loadRetainedMarker: async () => { calls.push('marker'); return { reviewed: true }; },
+    resolveRetainedBinding: async input => { calls.push(input); return binding; },
+    assertRetainedBinding: value => value,
+    loadQualificationEvidence: async () => { legacyReads++; throw new Error('Expired qualification'); },
+  };
+  assert.deepEqual(await defaultLuxifyRuntimePreflight(options), { ready: true, reasons: [] });
+  assert.deepEqual(calls, ['marker', { accountId: ACCOUNT }]);
+
+  const denied = { ready: false, reasons: ['provider_qualification_unavailable'] };
+  calls.length = 0;
+  for (const patch of [
+    { VERCEL_ENV: 'preview' },
+    { VERCEL_PROJECT_ID: 'another-project' },
+    { VIDEO_OS_PUBLIC_ORIGIN: 'http://video.example' },
+    { VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true' },
+    { VIDEO_OS_STAGING_LUXIFY_FRESH_BINDING: 'true' },
+    { [LUXIFY_ACCOUNT_PIN_ENV]: 'another-account' },
+  ]) {
+    assert.deepEqual(await defaultLuxifyRuntimePreflight({ ...options, env: { ...env, ...patch } }), denied);
+  }
+  assert.deepEqual(calls, []);
+
+  for (const patch of [
+    { loadRetainedMarker: async () => null },
+    { assertRetainedBinding: () => { throw new Error('Expired binding'); } },
+    { assertRetainedBinding: value => ({ ...value, projectId: 'another-project' }) },
+    { assertRetainedBinding: value => ({ ...value, applicationAccountId: 'another-account' }) },
+  ]) {
+    assert.deepEqual(await defaultLuxifyRuntimePreflight({ ...options, ...patch }), denied);
+  }
+  assert.equal(legacyReads, 0);
+  assert.deepEqual(await defaultLuxifyRuntimePreflight({
+    ...options, env: { ...env, VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING: undefined },
+  }), denied);
+  assert.equal(legacyReads, 1);
+});
+
+test('live marker mode serves capability and quote only on the canonical host', async () => {
+  const host = new URL(ORIGIN).host;
+  const environment = activeEnv({
+    VERCEL_ENV: 'production', VERCEL_PROJECT_ID: 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW',
+    VERCEL_URL: 'generated-preview-team.vercel.app', VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING: 'true',
+  });
+  const live = fixture({ environment });
+  const quote = { action: 'quote', contractVersion: LUXIFY_CONTRACT_VERSION, projectId: PROJECT, idempotencyKey: IDEMPOTENCY };
+  const deniedGet = response();
+  await live.handler(request('GET', { headers: { host: 'generated-preview-team.vercel.app' } }), deniedGet);
+  const deniedQuote = response();
+  await live.handler(request('POST', { body: quote, headers: { host: 'generated-preview-team.vercel.app' } }), deniedQuote);
+  assert.equal(deniedGet.body.code, 'origin_not_allowed');
+  assert.equal(deniedQuote.body.code, 'origin_not_allowed');
+  assert.deepEqual(live.calls.runtime, []);
+
+  const capability = response();
+  await live.handler(request('GET', { headers: { host } }), capability);
+  assert.equal(capability.body.capabilities.available, true);
+  const quoted = response();
+  await live.handler(request('POST', { body: quote, headers: { host } }), quoted);
+  assert.equal(quoted.statusCode, 201);
 });
 
 test('runtime preflight blocks capability and mutations before authority, eligibility, or persistence', async () => {

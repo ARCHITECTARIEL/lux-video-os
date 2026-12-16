@@ -8,7 +8,7 @@ import { standardNarrationRepository } from '../../db/standard-narration-reposit
 import { assertTalentSelectionsAvailable, loadTalentInventory } from '../video-os/talent.js';
 import { captureJobError } from '../../lib/video-os-observability.js';
 import { featureEnabled, requestId } from '../../lib/video-os-security.js';
-import { browserOriginAllowed } from '../../lib/vercel-staging-origin.js';
+import { luxifyBrowserOriginAllowed } from '../../lib/luxify-origin.js';
 import { DEFAULT_TRIAL_CREDITS, handleOptions, providerList, readJson, send, sessionFromRequest } from '../../lib/video-os-account.js';
 import { hyperframesMvpReadiness } from '../../services/hyperframes-contract.js';
 import { resolvePremiumComposition } from '../../public/premium-composition-catalog.js';
@@ -165,7 +165,7 @@ function parseLuxifyRenderRequest(body) {
 }
 
 function assertLuxifyRenderTransport(req, env) {
-  if (!browserOriginAllowed(req.headers, env, { staged: env.VIDEO_OS_STAGING_LUXIFY_ORIGIN === 'true' })) {
+  if (!luxifyBrowserOriginAllowed(req.headers, env)) {
     throw Object.assign(new Error('Origin not allowed.'), { statusCode: 403, code: 'origin_not_allowed', failureCategory: 'VALIDATION' });
   }
   if (String(req.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
