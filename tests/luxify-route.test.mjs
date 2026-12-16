@@ -277,6 +277,32 @@ test('configured protected stage advertises and quotes only 1080p while keeping 
   assert.equal(oldDraft.calls.runtime.length, 0);
 });
 
+test('canonical production origin can enable only 1080p with no 720p price', async () => {
+  const environment = activeEnv({
+    VERCEL_ENV: 'production', VERCEL_URL: new URL(ORIGIN).host,
+    VIDEO_OS_LUXIFY_1080P_ONLY: 'true',
+    VIDEO_OS_LUXIFY_720P_LUX_CREDITS: undefined,
+    VIDEO_OS_LUXIFY_1080P_LUX_CREDITS: '800',
+  });
+  const live = fixture({ environment, repository: { getProject: async () => ({ ...project, resolution: '1080p' }) } });
+
+  const capability = response();
+  await live.handler(request(), capability);
+  assert.equal(capability.body.capabilities.available, true);
+  assert.deepEqual(capability.body.capabilities.resolutions, ['1080p']);
+
+  const denied = response();
+  await live.handler(request('POST', { body: { action: 'save-project', ...draft } }), denied);
+  assert.equal(denied.statusCode, 400);
+  assert.equal(denied.body.code, 'luxify_resolution_unavailable');
+  assert.equal(live.calls.save.length, 0);
+
+  const quoted = response();
+  await live.handler(request('POST', { body: { action: 'quote', contractVersion: LUXIFY_CONTRACT_VERSION, projectId: PROJECT, idempotencyKey: IDEMPOTENCY } }), quoted);
+  assert.equal(quoted.statusCode, 201);
+  assert.equal(quoted.body.quote.credits, 800);
+});
+
 test('GET capability requires current Premium authority and returns sanitized eligible looks', async () => {
   const active = fixture();
   const res = response();

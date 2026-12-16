@@ -55,7 +55,7 @@ test('resolution-specific configured LUX credits do not use provider-credit valu
   assert.throws(() => configuredLuxifyCredits('4k', env), { code: 'LUXIFY_QUOTE_INVALID' });
 });
 
-test('only an opted-in protected stage may restrict quotes to configured 1080p pricing', () => {
+test('the staging 1080p restriction requires an opted-in protected stage', () => {
   const stage = {
     VIDEO_OS_PUBLIC_ORIGIN: 'https://video.example',
     VIDEO_OS_STAGING_LUXIFY_ORIGIN: 'true',
@@ -83,6 +83,20 @@ test('only an opted-in protected stage may restrict quotes to configured 1080p p
   ]) {
     assert.deepEqual(configuredLuxifyResolutions({ ...stage, ...patch }), ['720p', '1080p']);
   }
+});
+
+test('1080p-only rollout uses the configured price and refuses a 720p quote', () => {
+  const launch = {
+    ...env,
+    VIDEO_OS_LUXIFY_1080P_ONLY: 'true',
+    [LUXIFY_LUX_CREDIT_ENV['1080p']]: '800',
+  };
+  const intent = { resolution: '1080p' };
+  const quote = issue(intent, { env: launch });
+  assert.deepEqual(configuredLuxifyResolutions(launch), ['1080p']);
+  assert.equal(verifyLuxifyQuote(quote.token, { ...binding, ...intent }, { secret, now, env: launch }).luxCredits, 800);
+  assert.throws(() => issue({}, { env: launch }), { code: 'LUXIFY_QUOTE_INVALID', statusCode: 400 });
+  assert.throws(() => issue(intent, { env: { ...launch, [LUXIFY_LUX_CREDIT_ENV['1080p']]: undefined } }), { code: 'LUXIFY_QUOTE_CONFIG_MISSING' });
 });
 
 test('issued quote is five-minute bounded and binds the complete server-resolved intent', () => {

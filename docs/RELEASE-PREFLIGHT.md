@@ -26,6 +26,8 @@ Read-only `--preflight-only` rejects an existing default prebuilt output; run fu
 
 `.vercel/release-build-manifest.json` records source file hashes, HEAD/dirty status, project-link hash, output file hashes, database evidence, Workflow boundary, rollback metadata and unresolved gates. For the selected HeyGen managed API, a worker image is inapplicable, while runtime scope/account/pricing/privacy/deletion/canary evidence remains unverified. Self-hosted selections still require an immutable image digest. This is a review manifest, never an approved P0 receipt. The old P0 verifier now exits 2 for every verification request; historical approved-looking receipts are not trusted.
 
+For a 1080p-only Luxify rollout, set `VIDEO_OS_LUXIFY_1080P_ONLY=true` and configure `VIDEO_OS_LUXIFY_1080P_LUX_CREDITS` for the authorized environment. Studio offers only 1080p, and the server rejects new 720p drafts and quotes. Verify that the targeted workspace has no in-flight 720p jobs before changing its resolution policy. The account pin, consent, and other Luxify activation checks still apply.
+
 ## Rollback preparation
 
 The read-only September 30 alias readback names deployment `dpl_AEUWrAaSPEyvNjkkZxCbDAg427WP` for production project `prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW`; recorded Git SHA is `a04e59513e7cbd5684bf56790311d2ab14676499`. Metadata expires after 24 hours and is not source-byte attestation. A bare `sourceByteAttestation:true` cannot clear the gate; an independent byte-attestation verifier is still required. `config/release-baseline.json` explicitly records that limit and the manifest retains a blocking gate.
