@@ -162,3 +162,41 @@ test('mobile header stays on one line with no horizontal overflow', async ({ pag
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('the highlighted welcome video stays keyboard-playable with reduced motion and no WebGL', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (['webgl', 'experimental-webgl'].includes(type)) return null;
+      return getContext.call(this, type, ...args);
+    };
+  });
+
+  await page.goto('/landing.html');
+  const video = page.locator('#lp-hero-video');
+  const watch = page.getByRole('link', { name: 'Watch a welcome from Kristian' });
+  const play = page.getByRole('button', { name: "Play Kristian's welcome video" });
+
+  await expect(video).toHaveJSProperty('paused', true);
+  await expect(video.locator('track[kind="captions"]')).toHaveAttribute('src', '/assets/showcase/owner-kristian.vtt');
+  const backlight = await page.locator('.lp-hero-media').evaluate((media) => {
+    const style = getComputedStyle(media, '::before');
+    return { background: style.backgroundImage, pointerEvents: style.pointerEvents, animation: style.animationName };
+  });
+  expect(backlight.background).toContain('radial-gradient');
+  expect(backlight.pointerEvents).toBe('none');
+  expect(backlight.animation).toBe('none');
+
+  await watch.focus();
+  await expect(watch).toHaveCSS('outline-style', 'solid');
+  await watch.press('Enter');
+  await expect(video).toHaveJSProperty('paused', false);
+  await video.evaluate((player) => player.pause());
+  await expect(play).toBeVisible();
+  await play.focus();
+  await expect(play).toHaveCSS('outline-style', 'solid');
+  await play.press('Space');
+  await expect(video).toHaveJSProperty('paused', false);
+});

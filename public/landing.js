@@ -5,8 +5,10 @@
 
 function initSilkBackground() {
   const canvas = document.getElementById('lp-silk-canvas');
-  if (!canvas) return;
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const videoFrame = document.getElementById('lp-hero-video-frame');
+  if (!canvas || !videoFrame) return;
+  const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const rippleDurationMs = 4600;
   const gl = canvas.getContext('webgl', { antialias: false, alpha: false }) || canvas.getContext('experimental-webgl');
   if (!gl) return; // dark CSS background is the fallback -- no error state needed
 
@@ -22,6 +24,7 @@ function initSilkBackground() {
   const fragmentSource = `
     precision highp float;
     uniform vec2 uResolution;
+    uniform vec2 uRippleCenter;
     uniform float uTime;
 
     float hash(vec2 p) {
@@ -93,18 +96,12 @@ function initSilkBackground() {
       vec3 color = mix(deep, mid, glow);
       color = mix(color, sheen, glow * glow * 0.22);
 
-      // A soft ring of light expanding from a fixed point, repeating on a
-      // 7-second cycle (within the requested 5-10s cadence) and fading out
-      // both spatially (a thin ring, not a hard edge) and over its own
-      // lifetime, so it reads as an occasional pulse through the mist
-      // rather than a constant, distracting loop.
-      float rippleCycle = 7.0;
-      float ripplePhase = mod(uTime, rippleCycle) / rippleCycle;
-      vec2 center = vec2(0.5 * uResolution.x / uResolution.y, 0.42);
-      float distFromCenter = distance(p, center);
-      float ringRadius = ripplePhase * 1.1;
-      float ring = smoothstep(0.18, 0.0, abs(distFromCenter - ringRadius)) * (1.0 - ripplePhase);
-      color += sheen * ring * 0.45;
+      // One soft introduction behind the video, with zero strength at both ends.
+      float phase = clamp(uTime / ${rippleDurationMs / 1000}, 0.0, 1.0);
+      float radius = mix(0.08, 1.1, phase);
+      float falloff = 1.0 - smoothstep(0.025, 0.15, abs(distance(p, uRippleCenter) - radius));
+      float envelope = smoothstep(0.0, 0.16, phase) * (1.0 - smoothstep(0.5, 1.0, phase));
+      color += sheen * falloff * envelope * 0.34;
 
       gl_FragColor = vec4(color, 1.0);
     }
@@ -140,40 +137,66 @@ function initSilkBackground() {
   gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
 
   const resolutionLocation = gl.getUniformLocation(program, 'uResolution');
+  const rippleCenterLocation = gl.getUniformLocation(program, 'uRippleCenter');
   const timeLocation = gl.getUniformLocation(program, 'uTime');
 
-  function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const width = Math.floor(canvas.clientWidth * dpr);
-    const height = Math.floor(canvas.clientHeight * dpr);
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-      gl.viewport(0, 0, width, height);
-    }
-  }
+  let frameRequest = null;
+  let startedAt = null;
+  let elapsed = 0;
 
-  function renderFrame(timeSeconds) {
-    resize();
-    gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
-    gl.uniform1f(timeLocation, timeSeconds);
+  function draw() {
+    gl.uniform1f(timeLocation, motionPreference.matches ? 0 : elapsed / 1000);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  if (reduceMotion) {
-    renderFrame(0);
-    window.addEventListener('resize', () => renderFrame(0));
-    return;
+  function resize() {
+    const bounds = canvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const frame = videoFrame.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const width = Math.max(1, Math.floor(bounds.width * dpr));
+    const height = Math.max(1, Math.floor(bounds.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    gl.viewport(0, 0, width, height);
+    gl.uniform2f(resolutionLocation, width, height);
+    gl.uniform2f(rippleCenterLocation,
+      (frame.left + frame.width / 2 - bounds.left) * width / (bounds.width * height),
+      (bounds.bottom - frame.top - frame.height / 2) / bounds.height);
+    draw();
   }
 
-  let start = null;
   function tick(now) {
-    if (start === null) start = now;
-    renderFrame((now - start) / 1000);
-    requestAnimationFrame(tick);
+    frameRequest = null;
+    startedAt ??= now - elapsed;
+    elapsed = Math.min(now - startedAt, rippleDurationMs);
+    draw();
+    if (elapsed < rippleDurationMs) frameRequest = requestAnimationFrame(tick);
   }
-  requestAnimationFrame(tick);
-  window.addEventListener('resize', () => resize());
+
+  function syncMotion() {
+    if (document.hidden || motionPreference.matches) {
+      if (frameRequest !== null) cancelAnimationFrame(frameRequest);
+      frameRequest = null;
+      startedAt = null;
+      if (motionPreference.matches) draw();
+    } else if (frameRequest === null && elapsed < rippleDurationMs) {
+      frameRequest = requestAnimationFrame(tick);
+    }
+  }
+  resize();
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    observer.observe(videoFrame);
+  } else {
+    window.addEventListener('resize', resize);
+  }
+  document.addEventListener('visibilitychange', syncMotion);
+  motionPreference.addEventListener?.('change', syncMotion);
+  syncMotion();
 }
 
 // One play button per video slot across the page (hero example, three

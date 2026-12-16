@@ -114,13 +114,27 @@
 .lp-hero-sub { margin: 18px 0 0; max-width: 520px; color: #c4cbdc; font-size: 16px; line-height: 1.6; }
 .lp-hero-sub strong { color: #fff; }
 .lp-hero-actions { display: flex; gap: 12px; margin-top: 30px; flex-wrap: wrap; }
-.lp-hero-note { margin-top: 16px; color: #8b93a8; font-size: 12px; }
+.lp-hero-note { margin-top: 16px; color: #bfc8df; font-size: 12px; }
 .lp-hero .button.secondary { border-color: rgba(255, 255, 255, .35); background: transparent; color: #fff; }
 .lp-hero .button.secondary:hover { background: rgba(255, 255, 255, .1); }
 
-.lp-hero-media { display: flex; flex-direction: column; gap: 10px; }
-.lp-hero-media .lp-video-frame { box-shadow: 0 20px 60px -20px rgba(3, 6, 30, .6); }
-.lp-hero-media-label { margin: 0; color: #9fa8c4; font-size: 12px; text-align: center; }
+.lp-hero-media { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 10px; }
+.lp-hero-media::before {
+  content: "";
+  position: absolute;
+  inset: -23% -16% -8%;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(ellipse closest-side at 50% 46%, rgba(119, 150, 255, .8), rgba(88, 118, 218, .38) 62%, transparent);
+}
+.lp-hero-media .lp-video-frame {
+  box-shadow: 0 0 0 1px rgba(199, 210, 232, .6), 0 0 32px rgba(87, 126, 246, .32), 0 20px 60px -20px rgba(3, 6, 30, .6);
+}
+.lp-hero .button:focus-visible, .lp-hero-media .lp-video-play:focus-visible {
+  outline: 2px solid #e4ebff;
+  outline-offset: 4px;
+}
+.lp-hero-media-label { margin: 0; color: #d2dbef; font-size: 12px; text-align: center; }
 
 /* CEO video */
 .lp-video-inner { display: grid; grid-template-columns: 1fr 1.15fr; gap: 48px; align-items: center; }
@@ -268,8 +282,13 @@
   .lp-nav .wordmark-product { display: none; }
   .lp-video-inner { grid-template-columns: 1fr; }
   .lp-hero { align-items: flex-start; min-height: 0; }
+  #lp-silk-canvas {
+    mask-image: linear-gradient(180deg, #000 0%, #000 calc(100% - 150px), transparent calc(100% - 12px));
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 calc(100% - 150px), transparent calc(100% - 12px));
+  }
   .lp-hero-inner { grid-template-columns: 1fr; padding: 24px 0 56px; gap: 28px; }
   .lp-hero-media { order: 2; }
+  .lp-hero-media-label { color: #141f43; }
   .lp-hero-copy { order: 1; text-align: left; }
   .lp-hero-actions { justify-content: flex-start; }
 }
