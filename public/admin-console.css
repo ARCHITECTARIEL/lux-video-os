@@ -63,6 +63,17 @@
 
 .admin-subheading { margin: 28px 0 12px; font-size: 15px; }
 
+.luxify-admin-toolbar { display: flex; justify-content: flex-end; max-width: 740px; margin-bottom: 12px; }
+.luxify-admin-frame {
+  display: block;
+  width: 100%;
+  max-width: 740px;
+  height: min(74vh, 820px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

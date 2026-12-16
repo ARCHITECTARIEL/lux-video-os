@@ -96,6 +96,58 @@ test('nav "Examples" link scrolls to the example section', async ({ page }) => {
   await expect(page.locator('#examples')).toBeInViewport();
 });
 
+test('pricing is discoverable from Welcome and displays credit packs with checkout unavailable', async ({ page }) => {
+  await withRouteAdapter(async (baseUrl) => {
+    await page.goto(`${baseUrl}/welcome`);
+    await page.getByRole('link', { name: 'Compare credit packs' }).click();
+    await expect(page).toHaveURL(`${baseUrl}/pricing`);
+    await expect(page.getByRole('heading', { name: 'Video OS credit packs' })).toBeVisible();
+    const listedPacks = [
+      { packageId: 'credits_500', name: 'Starter', credits: 500, amountCents: 3000 },
+      { packageId: 'credits_1000', name: 'Growth', credits: 1000, amountCents: 4800 },
+      { packageId: 'credits_2000', name: 'Studio', credits: 2000, amountCents: 9000 },
+    ];
+    for (const pack of listedPacks) {
+      const card = page.locator(`[data-package-id="${pack.packageId}"]`);
+      await expect(card.getByRole('heading', { name: pack.name, exact: true })).toBeVisible();
+      await expect(card.locator('.pricing-amount')).toHaveText(`$${pack.amountCents / 100}`);
+      await expect(card.locator('.pricing-credits')).toHaveText(`${pack.credits.toLocaleString('en-US')} LUX credits`);
+    }
+    const studioPack = page.locator('[data-package-id="credits_2000"]');
+    await expect(studioPack).toContainText('4.5¢ per credit');
+    await expect(studioPack).toContainText('Save $6 over two Growth packs');
+    await expect(studioPack).toContainText('2 Luxify clips with 400 credits left');
+
+    const comparison = page.getByRole('region', { name: 'What you can make for your business' });
+    await expect(comparison.getByRole('heading', { name: 'Standard', exact: true })).toBeVisible();
+    await expect(comparison.locator('[data-render-tier="standard"]')).toContainText('See your price in Studio');
+    await expect(comparison.locator('[data-render-tier="premium"]')).toContainText('90 LUX credits');
+    await expect(comparison.locator('[data-render-tier="premium"]')).toContainText('on-screen captions for customers watching on mute');
+    await expect(comparison.locator('[data-render-tier="premium"]')).toContainText('Soft background music');
+    await expect(comparison.locator('[data-render-tier="premium"]')).toContainText('Uses $4.05 worth of credits from a Studio pack');
+    await expect(comparison.locator('[data-render-tier="luxify"]')).toContainText('800 LUX credits');
+    await expect(comparison.locator('[data-render-tier="luxify"]')).toContainText('Uses $36.00 worth of credits from a Studio pack');
+    await expect(page.getByText('Credit checkout is currently unavailable.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open Studio' })).toHaveAttribute('href', '/?signin=1');
+  });
+});
+
+test('pricing keeps all three cards and controls usable at narrow widths', async ({ page }) => {
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/pricing.html');
+    const cards = page.locator('.pricing-pack');
+    await expect(cards).toHaveCount(3);
+    const starter = await cards.first().boundingBox();
+    const growth = await cards.nth(1).boundingBox();
+    expect(growth.y).toBeGreaterThanOrEqual(starter.y + starter.height);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect((await page.getByRole('link', { name: 'Open Studio' }).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: 'Skip to pricing' })).toBeFocused();
+  }
+});
+
 test('mobile header stays on one line with no horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto('/landing.html');

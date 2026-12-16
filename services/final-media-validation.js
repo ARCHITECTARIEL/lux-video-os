@@ -1,4 +1,3 @@
-import ffmpegPath from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -14,6 +13,7 @@ import {
   LUXIFY_RENDER_MODE,
 } from '../lib/luxify-contract.js';
 import { assertPersistedLuxifyJob, hasLuxifyJobMarker } from '../lib/luxify-job-binding.js';
+import { resolveRenderFfmpeg } from './enrollment-ffmpeg.js';
 
 const MAX_FINAL_BYTES = 100 * 1024 * 1024;
 const MAX_DURATION_MS = 180_000;
@@ -89,13 +89,11 @@ function localFilePath(filePath) {
   return resolve(candidate);
 }
 
-function runBounded(args, { timeoutMs, outputLimitBytes }) {
+async function runBounded(args, { timeoutMs, outputLimitBytes }) {
+  const ffmpegPath = await resolveRenderFfmpeg().catch(() => {
+    throw validationError('FFMPEG_UNAVAILABLE', 'Final media validation is unavailable.');
+  });
   return new Promise((resolveProcess, rejectProcess) => {
-    if (!ffmpegPath) {
-      rejectProcess(validationError('FFMPEG_UNAVAILABLE', 'Final media validation is unavailable.'));
-      return;
-    }
-
     const child = spawn(ffmpegPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -162,6 +160,9 @@ async function ffmpegVersion() {
       const match = /^ffmpeg version\s+([^\s]+)/m.exec(result.stdout);
       if (!match) throw validationError('FFMPEG_UNAVAILABLE', 'Final media validation is unavailable.');
       return `${VALIDATOR_VERSION}/ffmpeg-${match[1]}`;
+    }).catch(error => {
+      ffmpegVersionPromise = undefined;
+      throw error;
     });
   }
   return ffmpegVersionPromise;

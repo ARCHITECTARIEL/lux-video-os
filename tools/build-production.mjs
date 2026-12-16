@@ -12,6 +12,9 @@ import { identityEnrollmentHashWorkflowMetadata, identityEnrollmentExtractionWor
 import { writeReleaseBuildManifest, assertProductionWorkflowBoundary, captureSourceIdentity, assertStableDatabase, assertUnchangedBuildSource, quarantineBuildOutput, assertNoDefaultBuildOutput } from './release-build-manifest.mjs';
 import { assertDiagnosticBuildInputs, diagnosticChangedPaths, diagnosticDatabaseEvidence } from './db-binding-diagnostic-build-policy.mjs';
 import { stampWorkspaceGitIdentity } from './release-git-identity.mjs';
+import { stagePresenterFont } from './stage-presenter-font.mjs';
+import { assertStepFunctionFfmpeg } from './assert-step-ffmpeg.mjs';
+import { FFMPEG_LINUX_ARCHES, FFMPEG_LINUX_BINS, FFMPEG_LINUX_RELEASE } from '../services/ffmpeg-linux-bins.js';
 
 const root = new URL('../', import.meta.url);
 const output = new URL('../.vercel/output/', import.meta.url);
@@ -23,23 +26,49 @@ function run(cli, args, env = process.env) {
   if (result.status !== 0) throw new Error('Build subprocess failed; inspect the preceding diagnostic.');
 }
 
-async function stageWorkflowFfmpeg(stepFunction) {
-  const configUrl = new URL('.vc-config.json', stepFunction);
-  const config = JSON.parse(await readFile(configUrl, 'utf8'));
-  const arch = config.architecture === 'arm64' ? 'arm64' : 'x64';
-  const cacheDirectory = new URL('../cache/', output);
-  const cached = new URL(`ffmpeg-linux-${arch}`, cacheDirectory);
-  await mkdir(cacheDirectory, { recursive: true });
-  if (!existsSync(cached)) {
-    const installer = new URL('../node_modules/ffmpeg-static/install.js', import.meta.url);
-    run(installer, [], { ...process.env, CI: '1', FFMPEG_BIN: fileURLToPath(cached), npm_config_platform: 'linux', npm_config_arch: arch });
+async function directoryBytes(directory) {
+  const { readdir, stat } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  let total = 0;
+  const entries = await readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    const pathname = join(directory, entry.name);
+    if (entry.isDirectory()) total += await directoryBytes(pathname);
+    else if (entry.isFile()) total += (await stat(pathname)).size;
   }
-  const header = await readFile(cached);
-  const expectedMachine = arch === 'arm64' ? 0xb7 : 0x3e;
-  if (header.length < 20 || header.subarray(0, 4).toString('hex') !== '7f454c46' || header.readUInt16LE(18) !== expectedMachine) throw new Error(`Staged FFmpeg is not a Linux ${arch} ELF binary.`);
-  const target = new URL('ffmpeg', stepFunction);
-  await copyFile(cached, target);
-  await chmod(target, 0o755);
+  return total;
+}
+
+async function stageWorkflowFfmpeg(stepFunction) {
+  const cacheDirectory = new URL('../.vercel/ffmpeg-cache/', import.meta.url);
+  const installer = new URL('../node_modules/ffmpeg-static/install.js', import.meta.url);
+  await mkdir(cacheDirectory, { recursive: true });
+  for (const arch of FFMPEG_LINUX_ARCHES) {
+    const pin = FFMPEG_LINUX_BINS[arch];
+    const cached = new URL(pin.file, cacheDirectory);
+    if (!existsSync(cached)) {
+      run(installer, [], {
+        ...process.env,
+        CI: '1',
+        FFMPEG_BINARY_RELEASE: FFMPEG_LINUX_RELEASE,
+        FFMPEG_BIN: fileURLToPath(cached),
+        npm_config_platform: 'linux',
+        npm_config_arch: arch,
+      });
+    }
+    const target = new URL(pin.file, stepFunction);
+    await copyFile(cached, target);
+    await chmod(target, 0o755);
+  }
+  await rm(new URL('ffmpeg', stepFunction), { force: true });
+  const found = await assertStepFunctionFfmpeg(fileURLToPath(stepFunction), { verifyFingerprint: true });
+  const stepBytes = await directoryBytes(fileURLToPath(stepFunction));
+  console.log(JSON.stringify({
+    ffmpegRelease: FFMPEG_LINUX_RELEASE,
+    ffmpeg: found,
+    stepBytes,
+    stepLimitBytes: 250 * 1024 * 1024,
+  }));
 }
 
 const target = process.argv.includes('--preview') ? 'preview' : 'production';
@@ -122,6 +151,9 @@ if (target === 'production') await stampWorkspaceGitIdentity(fileURLToPath(works
 await stageWorkflowFfmpeg(workflowStepFunction);
 await stageHeygenRuntimeFiles(fileURLToPath(root), fileURLToPath(workflowStepFunction), { bundled: true });
 await stageHeygenRuntimeFiles(fileURLToPath(root), fileURLToPath(workspaceFunction));
+for (const functionRoot of [workflowStepFunction, workspaceFunction]) {
+  await stagePresenterFont(root, functionRoot);
+}
 
 const manifest = JSON.parse(await readFile(workflowManifest, 'utf8'));
 const registeredWorkflowId = manifest.workflows?.['workflows/video-render.js']?.videoRenderWorkflow?.workflowId;

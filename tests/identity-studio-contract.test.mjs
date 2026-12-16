@@ -30,6 +30,31 @@ test('Identity Studio is a separate five-step photo and phone-video experience',
   assert.match(client, /readyUseLink\.href[\s\S]*encodeURIComponent\(identity\.id\)/);
 });
 
+test('the recording script is a panel under the camera and the head guide is a tall oval', async () => {
+  const [html, css, client] = await Promise.all([
+    read('public/identity.html'),
+    read('public/identity.css'),
+    read('public/identity.js'),
+  ]);
+  const start = html.indexOf('<div id="video-stage"');
+  const prompt = html.indexOf('<div id="teleprompter"');
+  const slice = html.slice(start, prompt);
+  const opens = (slice.match(/<div\b/g) || []).length;
+  const closes = (slice.match(/<\/div>/g) || []).length;
+  assert.equal(opens, closes);
+  assert.ok(html.indexOf('id="face-guide"') < prompt);
+  assert.ok(html.indexOf('id="video-recording-state"') < prompt);
+  assert.match(css, /\.teleprompter \{\n  position: relative;/);
+  assert.doesNotMatch(css, /-webkit-line-clamp/);
+  assert.match(css, /width:\s*min\(calc\(96cqh \* 3 \/ 4\), 96cqw\)/);
+  assert.match(css, /aspect-ratio:\s*3 \/ 4/);
+  assert.match(css, /max-height:\s*4\.05em/);
+  assert.match(client, /function revealCurrentScriptLine/);
+  assert.match(client, /script-line-current/);
+  assert.doesNotMatch(client, /SCRIPT_LINES\.slice\(start, start \+ 2\)/);
+  assert.doesNotMatch(client, /Create my presenter/);
+});
+
 test('phone video is one enrollment input and never a third voice upload', async () => {
   const [html, client, uploadClient] = await Promise.all([read('public/identity.html'), read('public/identity.js'), read('public/enrollment-client.js')]);
   assert.match(html, /id="video-input"[^>]+video\/mp4,video\/quicktime,video\/webm/);

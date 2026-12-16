@@ -40,6 +40,9 @@ const originalEnvironment = {
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
   VIDEO_OS_PUBLIC_ORIGIN: process.env.VIDEO_OS_PUBLIC_ORIGIN,
+  VIDEO_OS_STAGING_GOOGLE_LOGIN: process.env.VIDEO_OS_STAGING_GOOGLE_LOGIN,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_URL: process.env.VERCEL_URL,
   VIDEO_OS_RENDER_ACCOUNT_ID: process.env.VIDEO_OS_RENDER_ACCOUNT_ID,
   VIDEO_OS_STANDARD_RENDER_EMAIL_DOMAINS: process.env.VIDEO_OS_STANDARD_RENDER_EMAIL_DOMAINS,
   // Not read by google-login (the 501-when-unconfigured test below deletes
@@ -50,11 +53,11 @@ const originalEnvironment = {
   VIDEO_OS_SESSION_SECRET: process.env.VIDEO_OS_SESSION_SECRET,
 };
 
-function request({ method = 'GET', url, cookie }) {
+function request({ method = 'GET', url, cookie, host = 'video-os-google-test.invalid' }) {
   return {
     method,
     url,
-    headers: { host: 'video-os-google-test.invalid', cookie },
+    headers: { host, cookie },
     async *[Symbol.asyncIterator]() {},
   };
 }
@@ -116,6 +119,60 @@ test('google-callback rejects a missing or mismatched state before calling Googl
   await authHandler(request({ url: '/api/video-os-lite/google-callback?code=abc&state=wrong', cookie: 'vos_oauth_state=right' }), mismatched);
   assert.equal(mismatched.statusCode, 401);
   assert.equal(fetchCalled, false);
+});
+
+function stagingGoogleLogin() {
+  process.env.GOOGLE_CLIENT_ID = 'client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'client-secret';
+  process.env.VIDEO_OS_PUBLIC_ORIGIN = ORIGIN;
+  process.env.VIDEO_OS_STAGING_GOOGLE_LOGIN = 'true';
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_URL = 'video-os-proof-123-team.vercel.app';
+  return process.env.VERCEL_URL;
+}
+
+test('staged Google login and token exchange use the same Vercel deployment callback', async () => {
+  const host = stagingGoogleLogin();
+  const kickoff = response();
+  await authHandler(request({ url: '/api/video-os-lite/google-login', host }), kickoff);
+  assert.equal(kickoff.statusCode, 302);
+  const googleUrl = new URL(kickoff.headers.Location);
+  const redirect = `https://${host}/api/video-os-lite/google-callback`;
+  const state = googleUrl.searchParams.get('state');
+  assert.equal(googleUrl.searchParams.get('redirect_uri'), redirect);
+  assert.match(kickoff.headers['Set-Cookie'], /vos_oauth_state=.*SameSite=Lax; Secure/);
+
+  let actualRedirect;
+  globalThis.fetch = async (_url, options) => {
+    actualRedirect = new URLSearchParams(options.body).get('redirect_uri');
+    return new Response('{}', { status: 400 });
+  };
+  const callback = response();
+  await authHandler(request({
+    url: `/api/video-os-lite/google-callback?code=fixture&state=${state}`,
+    cookie: `vos_oauth_state=${state}`,
+    host,
+  }), callback);
+  assert.equal(callback.statusCode, 502);
+  assert.equal(actualRedirect, redirect);
+});
+
+test('staged OAuth rejects the live host and malformed deployment URLs', async () => {
+  stagingGoogleLogin();
+  globalThis.fetch = async () => assert.fail('A rejected callback must not contact Google');
+  const callback = response();
+  await authHandler(request({
+    url: '/api/video-os-lite/google-callback?code=fixture&state=expected',
+    cookie: 'vos_oauth_state=expected',
+  }), callback);
+  assert.equal(callback.statusCode, 403);
+
+  process.env.VERCEL_URL = 'proof.vercel.app/alternate';
+  const kickoff = response();
+  await authHandler(request({ url: '/api/video-os-lite/google-login', host: 'proof.vercel.app' }), kickoff);
+  assert.equal(kickoff.statusCode, 503);
+  assert.equal(kickoff.headers.Location, undefined);
+  assert.equal(kickoff.headers['Set-Cookie'], undefined);
 });
 
 test('google-callback rejects Google-reported errors (e.g. user cancelled consent)', async () => {

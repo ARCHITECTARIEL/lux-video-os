@@ -378,7 +378,7 @@ export function cardPlate(rows, width) {
   return { x, y, w, h: last.y + last.h - y + pad };
 }
 
-const assTime = sec => {
+export const assTime = sec => {
   const cs = Math.max(0, Math.round(sec * 100));
   const h = Math.floor(cs / 360000), m = Math.floor(cs / 6000) % 60, s = Math.floor(cs / 100) % 60, r = cs % 100;
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(r).padStart(2, '0')}`;

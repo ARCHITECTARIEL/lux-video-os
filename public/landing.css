@@ -209,6 +209,7 @@
 .lp-price-detail { color: var(--muted); font-size: 13px; margin: 4px 0 12px; }
 .lp-price-tag { color: var(--muted); font-size: 11px; margin: 0 0 18px; }
 .lp-price-footnote { margin-top: 24px; color: var(--muted); font-size: 13px; text-align: center; }
+.lp-pricing-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 /* FAQ */
 .lp-accordion { display: grid; gap: 10px; margin-top: 28px; }

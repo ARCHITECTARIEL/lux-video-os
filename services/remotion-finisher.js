@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { mkdtemp } from 'node:fs/promises';
 import { inspectMedia } from './final-media-validation.js';
-import ffmpegPath from 'ffmpeg-static';
+import { resolveRenderFfmpeg } from './enrollment-ffmpeg.js';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -9,6 +9,7 @@ import { mkdir, open, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob } from '../lib/video-os-private-blob.js';
 import { downloadProviderMedia, hashFile } from './media-finisher.js';
+import { preparePremiumPresenterFinish } from './premium-presenter-finishing.js';
 
 export const REMOTION_VERSION = '4.0.0';
 export const REMOTION_COMPOSITION_ID = 'lux-remotion-finisher';
@@ -21,7 +22,8 @@ function dimensions(format) {
   return [1920, 1080];
 }
 
-function runFfmpeg(args) {
+async function runFfmpeg(args) {
+  const ffmpegPath = await resolveRenderFfmpeg();
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
@@ -51,7 +53,6 @@ export function buildRemotionFilterGraph(width, height, options = {}) {
 }
 
 export async function finishMediaWithRemotion(job, sourceUrl, dependencies = {}) {
-  if (!ffmpegPath) throw Object.assign(new Error('Remotion render compute is unavailable.'), { failureCategory: 'CONFIG_MISSING' });
   const [width, height] = dimensions(job.format);
   const workdir = await mkdtemp(join(tmpdir(), 'video-os-finish-'));
   await mkdir(workdir, { recursive: true });
@@ -64,18 +65,23 @@ export async function finishMediaWithRemotion(job, sourceUrl, dependencies = {})
 
   try {
     const sourceBytes = await download(sourceUrl, input);
-    const sourceDurationMs = (await inspectMedia(input)).durationMs;
+    const source = await inspectMedia(input);
+    const sourceDurationMs = source.durationMs;
     const startedAt = Date.now();
     const vf = buildRemotionFilterGraph(width, height, {
       presenterTitle: job.input?.avatar?.name || job.title,
       presenterSubtitle: 'LUX Video OS'
     });
 
+    const premium = await preparePremiumPresenterFinish(job, { width, height, source, workdir });
+    const filters = premium
+      ? [...premium.inputs, '-filter_complex', `[0:v]${vf},${premium.videoFilter}[vout];${premium.audioFilter}`, '-map', '[vout]', '-map', '[aout]']
+      : ['-vf', vf];
     await runner([
       '-y', '-i', input,
-      '-vf', vf,
+      ...filters,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
-      '-c:a', 'copy',
+      ...(premium ? ['-c:a', 'aac', '-b:a', '160k', '-shortest'] : ['-c:a', 'copy']),
       '-movflags', '+faststart',
       output
     ]);
