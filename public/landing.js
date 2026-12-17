@@ -3,12 +3,7 @@
 // hero's CSS background already looks correct with no canvas at all) and
 // the CEO-video play button. Neither has any dependency on the app shell.
 
-function initSilkBackground() {
-  const canvas = document.getElementById('lp-silk-canvas');
-  const videoFrame = document.getElementById('lp-hero-video-frame');
-  if (!canvas || !videoFrame) return;
-  const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const rippleDurationMs = 4600;
+function createSilkRenderer(canvas, videoFrame, copy) {
   const gl = canvas.getContext('webgl', { antialias: false, alpha: false }) || canvas.getContext('experimental-webgl');
   if (!gl) return; // dark CSS background is the fallback -- no error state needed
 
@@ -25,7 +20,9 @@ function initSilkBackground() {
     precision highp float;
     uniform vec2 uResolution;
     uniform vec2 uRippleCenter;
-    uniform float uTime;
+    uniform float uFrameRadius;
+    uniform float uRipplePhase;
+    uniform vec3 uCopyEdge;
 
     float hash(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -58,8 +55,8 @@ function initSilkBackground() {
     float warpedFbm(vec2 p) {
       vec2 q = vec2(fbm(p), fbm(p + vec2(5.2, 1.3)));
       vec2 r = vec2(
-        fbm(p + 3.5 * q + vec2(1.7, 9.2) + 0.12 * uTime),
-        fbm(p + 3.5 * q + vec2(8.3, 2.8) + 0.09 * uTime)
+        fbm(p + 3.5 * q + vec2(1.7, 9.2)),
+        fbm(p + 3.5 * q + vec2(8.3, 2.8))
       );
       return fbm(p + 3.5 * r);
     }
@@ -79,11 +76,7 @@ function initSilkBackground() {
       vec2 uv = gl_FragCoord.xy / uResolution.xy;
       vec2 p = uv;
       p.x *= uResolution.x / uResolution.y;
-      // Slow upward drift (mist rising) instead of the old anisotropic
-      // stretch that produced directional silk-like folds.
-      vec2 drifting = p + vec2(0.0, -uTime * 0.015);
-
-      float density = mistDensity(drifting);
+      float density = mistDensity(p);
       float glow = smoothstep(0.22, 0.88, density);
 
       // LUX brand palette: deep cobalt through the brand's own royal blue,
@@ -96,12 +89,17 @@ function initSilkBackground() {
       vec3 color = mix(deep, mid, glow);
       color = mix(color, sheen, glow * glow * 0.22);
 
-      // One soft introduction behind the video, with zero strength at both ends.
-      float phase = clamp(uTime / ${rippleDurationMs / 1000}, 0.0, 1.0);
-      float radius = mix(0.08, 1.1, phase);
-      float falloff = 1.0 - smoothstep(0.025, 0.15, abs(distance(p, uRippleCenter) - radius));
-      float envelope = smoothstep(0.0, 0.16, phase) * (1.0 - smoothstep(0.5, 1.0, phase));
-      color += sheen * falloff * envelope * 0.34;
+      // Size the wave to the player so the brightest edge clears its frame.
+      float spread = smoothstep(0.0, 0.6, uRipplePhase);
+      float radius = uFrameRadius * mix(0.5, 2.35, spread);
+      float softness = clamp(uFrameRadius * 0.26, 0.065, 0.13);
+      float waveDistance = abs(distance(p, uRippleCenter) - radius);
+      float falloff = 1.0 - smoothstep(0.01, softness, waveDistance);
+      float envelope = smoothstep(0.04, 0.18, uRipplePhase) * (1.0 - smoothstep(0.28, 0.60, uRipplePhase));
+      float besideCopy = smoothstep(uCopyEdge.x - 0.10, uCopyEdge.x + 0.14, p.x);
+      float belowCopy = 1.0 - smoothstep(uCopyEdge.y - 0.09, uCopyEdge.y + 0.025, p.y);
+      float brightness = mix(0.12, 0.57, mix(besideCopy, belowCopy, uCopyEdge.z));
+      color += vec3(0.68, 0.76, 0.96) * falloff * envelope * brightness;
 
       gl_FragColor = vec4(color, 1.0);
     }
@@ -138,14 +136,12 @@ function initSilkBackground() {
 
   const resolutionLocation = gl.getUniformLocation(program, 'uResolution');
   const rippleCenterLocation = gl.getUniformLocation(program, 'uRippleCenter');
-  const timeLocation = gl.getUniformLocation(program, 'uTime');
+  const radiusLocation = gl.getUniformLocation(program, 'uFrameRadius');
+  const phaseLocation = gl.getUniformLocation(program, 'uRipplePhase');
+  const copyEdgeLocation = gl.getUniformLocation(program, 'uCopyEdge');
 
-  let frameRequest = null;
-  let startedAt = null;
-  let elapsed = 0;
-
-  function draw() {
-    gl.uniform1f(timeLocation, motionPreference.matches ? 0 : elapsed / 1000);
+  function draw(phase) {
+    gl.uniform1f(phaseLocation, phase);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -153,6 +149,7 @@ function initSilkBackground() {
     const bounds = canvas.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const frame = videoFrame.getBoundingClientRect();
+    const copyBounds = copy.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const width = Math.max(1, Math.floor(bounds.width * dpr));
     const height = Math.max(1, Math.floor(bounds.height * dpr));
@@ -162,38 +159,107 @@ function initSilkBackground() {
     }
     gl.viewport(0, 0, width, height);
     gl.uniform2f(resolutionLocation, width, height);
+    const xScale = width / (bounds.width * height);
     gl.uniform2f(rippleCenterLocation,
-      (frame.left + frame.width / 2 - bounds.left) * width / (bounds.width * height),
+      (frame.left + frame.width / 2 - bounds.left) * xScale,
       (bounds.bottom - frame.top - frame.height / 2) / bounds.height);
-    draw();
+    gl.uniform1f(radiusLocation, Math.hypot(frame.width * xScale, frame.height / bounds.height) / 2);
+    gl.uniform3f(copyEdgeLocation, (copyBounds.right - bounds.left) * xScale,
+      (bounds.bottom - copyBounds.bottom) / bounds.height, frame.top >= copyBounds.bottom ? 1 : 0);
+  }
+  return { resize, draw };
+}
+
+function initHeroRipple() {
+  const canvas = document.getElementById('lp-silk-canvas');
+  const hero = canvas?.closest('.lp-hero');
+  const copy = hero?.querySelector('.lp-hero-copy');
+  const videoFrame = document.getElementById('lp-hero-video-frame');
+  const toggle = document.getElementById('lp-motion-toggle');
+  if (!copy || !videoFrame || !toggle) return;
+
+  const cycleMs = 8000;
+  hero.style.setProperty('--lp-ripple-cycle', `${cycleMs}ms`);
+  const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let renderer = createSilkRenderer(canvas, videoFrame, copy);
+  hero.dataset.rippleRenderer = renderer ? 'webgl' : 'css';
+  canvas.hidden = !renderer;
+  let videoVisible = typeof IntersectionObserver === 'undefined';
+  let pausedByUser = false;
+  let frameRequest = null;
+  let previousTick = null;
+  let lastPaint = -Infinity;
+  let elapsed = 0;
+  let drawnPhase = 0;
+
+  function redraw() {
+    renderer?.resize();
+    renderer?.draw(drawnPhase);
   }
 
   function tick(now) {
-    frameRequest = null;
-    startedAt ??= now - elapsed;
-    elapsed = Math.min(now - startedAt, rippleDurationMs);
-    draw();
-    if (elapsed < rippleDurationMs) frameRequest = requestAnimationFrame(tick);
+    elapsed = (elapsed + now - (previousTick ?? now)) % cycleMs;
+    previousTick = now;
+    const phase = elapsed / cycleMs;
+    if (phase < 0.60 && now - lastPaint >= 1000 / 30) {
+      drawnPhase = phase;
+      lastPaint = now;
+      renderer.draw(phase);
+    } else if (phase >= 0.60 && drawnPhase !== 0) {
+      drawnPhase = 0;
+      renderer.draw(0);
+    }
+    frameRequest = requestAnimationFrame(tick);
   }
 
   function syncMotion() {
-    if (document.hidden || motionPreference.matches) {
+    const enabled = !motionPreference.matches && !pausedByUser;
+    const running = enabled && videoVisible && !document.hidden;
+    hero.dataset.rippleMotion = enabled ? (running ? 'running' : 'paused') : 'off';
+    toggle.hidden = motionPreference.matches;
+    toggle.textContent = pausedByUser ? 'Resume background motion' : 'Pause background motion';
+    if (!running || !renderer) {
       if (frameRequest !== null) cancelAnimationFrame(frameRequest);
       frameRequest = null;
-      startedAt = null;
-      if (motionPreference.matches) draw();
-    } else if (frameRequest === null && elapsed < rippleDurationMs) {
+      previousTick = null;
+    } else if (frameRequest === null) {
       frameRequest = requestAnimationFrame(tick);
     }
+    if (!enabled) {
+      elapsed = 0;
+      drawnPhase = 0;
+      renderer?.draw(0);
+    }
   }
-  resize();
-  if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
+
+  redraw();
+  if (renderer) {
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(redraw);
+      observer.observe(canvas);
+      observer.observe(videoFrame);
+      observer.observe(copy);
+    } else {
+      window.addEventListener('resize', redraw);
+    }
+    canvas.addEventListener('webglcontextlost', () => {
+      renderer = null;
+      canvas.hidden = true;
+      hero.dataset.rippleRenderer = 'css';
+      syncMotion();
+    });
+  }
+  if (typeof IntersectionObserver !== 'undefined') {
+    const observer = new IntersectionObserver(([entry]) => {
+      videoVisible = entry.intersectionRatio >= 0.08;
+      syncMotion();
+    }, { threshold: 0.08 });
     observer.observe(videoFrame);
-  } else {
-    window.addEventListener('resize', resize);
   }
+  toggle.addEventListener('click', () => {
+    pausedByUser = !pausedByUser;
+    syncMotion();
+  });
   document.addEventListener('visibilitychange', syncMotion);
   motionPreference.addEventListener?.('change', syncMotion);
   syncMotion();
@@ -243,5 +309,5 @@ function initVideoPlayers() {
   }
 }
 
-initSilkBackground();
+initHeroRipple();
 initVideoPlayers();

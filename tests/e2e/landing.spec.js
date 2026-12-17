@@ -163,9 +163,7 @@ test('mobile header stays on one line with no horizontal overflow', async ({ pag
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
-test('the highlighted welcome video stays keyboard-playable with reduced motion and no WebGL', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+async function disableWebGL(page) {
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...args) {
@@ -173,6 +171,12 @@ test('the highlighted welcome video stays keyboard-playable with reduced motion 
       return getContext.call(this, type, ...args);
     };
   });
+}
+
+test('the highlighted welcome video stays keyboard-playable with reduced motion and no WebGL', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await disableWebGL(page);
 
   await page.goto('/landing.html');
   const video = page.locator('#lp-hero-video');
@@ -188,6 +192,10 @@ test('the highlighted welcome video stays keyboard-playable with reduced motion 
   expect(backlight.background).toContain('radial-gradient');
   expect(backlight.pointerEvents).toBe('none');
   expect(backlight.animation).toBe('none');
+  await expect(page.locator('.lp-hero')).toHaveAttribute('data-ripple-motion', 'off');
+  await expect(page.getByRole('button', { name: 'Pause background motion' })).toBeHidden();
+  const ripple = await page.locator('.lp-hero-media').evaluate((media) => getComputedStyle(media, '::after').animationName);
+  expect(ripple).toBe('none');
 
   await watch.focus();
   await expect(watch).toHaveCSS('outline-style', 'solid');
@@ -199,4 +207,39 @@ test('the highlighted welcome video stays keyboard-playable with reduced motion 
   await expect(play).toHaveCSS('outline-style', 'solid');
   await play.press('Space');
   await expect(video).toHaveJSProperty('paused', false);
+});
+
+test('the eight-second CSS ripple can pause and follows live reduced-motion changes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 920 });
+  await disableWebGL(page);
+  await page.goto('/landing.html');
+  const hero = page.locator('.lp-hero');
+  const video = page.locator('#lp-hero-video');
+  const pause = page.getByRole('button', { name: 'Pause background motion' });
+  const readWave = () => page.locator('.lp-hero-media').evaluate((media) => {
+    const style = getComputedStyle(media, '::after');
+    return { animation: style.animationName, duration: style.animationDuration, repeats: style.animationIterationCount };
+  });
+
+  await expect(hero).toHaveAttribute('data-ripple-renderer', 'css');
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'running');
+  expect(await readWave()).toEqual({ animation: 'lp-video-ripple', duration: '8s', repeats: 'infinite' });
+  await pause.focus();
+  await expect(pause).toHaveCSS('outline-style', 'solid');
+  await pause.press('Space');
+  const resume = page.getByRole('button', { name: 'Resume background motion' });
+  await expect(resume).toBeFocused();
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'off');
+  expect((await readWave()).animation).toBe('none');
+  await resume.press('Space');
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'running');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'paused');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'running');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(hero).toHaveAttribute('data-ripple-motion', 'off');
+  await expect(pause).toBeHidden();
+  expect((await readWave()).animation).toBe('none');
+  await expect(video).toHaveJSProperty('paused', true);
 });
