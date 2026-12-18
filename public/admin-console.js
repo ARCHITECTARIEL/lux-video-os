@@ -547,7 +547,7 @@ function renderJobVideoSection(job) {
 
   approveButton.disabled = false;
   approveButton.textContent = job.reviewedAt ? `Reviewed ✓ ${formatDate(job.reviewedAt)}` : 'Approve';
-  retryButton.hidden = !['heygen', 'sadtalker'].includes(job.provider);
+  retryButton.hidden = !['heygen', 'sadtalker'].includes(job.provider) || !['ready', 'failed', 'cancelled'].includes(job.status);
   retryButton.disabled = false;
   retryButton.textContent = 'Retry render';
 }
@@ -636,7 +636,7 @@ async function retryCurrentJob() {
   try {
     const data = await postJson(`${ADMIN_BASE}?operation=retry-job`, { jobId: currentTimelineJob.id });
     invalidateJobLists();
-    setStatus(`Retry started as new job ${data.job.id}.`);
+    setStatus(data.replayed ? `Opened existing retry ${data.job.id}.` : `Retry started as new job ${data.job.id}.`);
     $('#job-timeline-dialog').close();
     await openJobTimeline(data.job, { allowResolve: false });
   } catch (error) {

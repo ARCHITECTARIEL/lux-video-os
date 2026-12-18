@@ -20,6 +20,7 @@ import { reconcileStripePayments } from '../../lib/video-os-stripe-reconciliatio
 import { runWatchdogSweep } from '../../lib/video-os-watchdog.js';
 import { ADMIN_ACTOR_TYPES, deferAdminResponse } from '../../lib/admin-request-audit.js';
 import { standardNarrationRepository } from '../../db/standard-narration-repository.js';
+import { STANDARD_NARRATION_REASON_CODES } from '../../lib/standard-narration-contract.js';
 
 export function adminActorType(req, env = process.env) {
   const token = String(env.VIDEO_OS_ADMIN_TOKEN || '').trim();
@@ -387,68 +388,90 @@ async function handleDeleteVideo(jobId) {
   return markJobVideoDeleted(jobId);
 }
 
-// Re-renders a job from its own already-authorized input (same provider,
-// format, title, cost) under a fresh job id -- see the admin console's
-// "Retry render" action. Deliberately does not accept a new input payload:
-// that would mean re-implementing render-v2.js's full validation/
-// authorization surface for arbitrary admin-supplied project/identity
-// references, a much larger and riskier surface than "run this exact
-// already-validated request again," which is what customer support
-// actually needs this for.
-//
-// A sadtalker (Standard tier) job's `input` is a canonical narration payload
-// produced by consuming a one-time-use standardNarrationQuotes row tied to an
-// active narration consent record (see db/standard-narration-repository.js).
-// The generic reserveRender() below has no idea about that quote/consent
-// system -- replaying a sadtalker job through it would create a render with
-// no matching consent reservation. Standard-tier retry goes through the same
-// repository a real customer resubmission uses instead: issue a fresh quote
-// (which re-validates the consent is still active, the sources still match,
-// and entitlement still holds -- exactly the same checks a client resubmit
-// would hit, not a bypass of them), then reserve against that fresh quote.
-async function handleRetryStandardJob(job) {
+const ADMIN_RETRY_UUID_NAMESPACE = Buffer.from('0ccdfab1fe2b44dbad6abe7a4924fa05', 'hex');
+
+function adminRetryKey(jobId) {
+  // UUIDv5 keeps the same reservation identity across repeated deliveries.
+  const bytes = crypto.createHash('sha1').update(ADMIN_RETRY_UUID_NAMESPACE).update(jobId).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return bytes.subarray(0, 16).toString('hex').replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
+}
+
+// Use the customer reservation path so a new Standard retry rechecks consent,
+// sources, entitlement and credits against a fresh one-time quote.
+async function reserveStandardRetry(job, reservation, repository, existing) {
   const binding = job.input || {};
   const audioAssetId = binding.audioReference?.assetId;
   if (!binding.projectId || !binding.identityId || !audioAssetId || !binding.narrationConsentId || !binding.initiatingUser) {
     throw Object.assign(new Error('Standard job is missing the binding fields a retry needs.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
   }
-  const quote = await standardNarrationRepository.createQuote(job.accountId, binding.initiatingUser, {
-    projectId: binding.projectId, identityId: binding.identityId, audioAssetId, narrationConsentId: binding.narrationConsentId, format: job.format,
-  });
-  const reserved = await standardNarrationRepository.reserveRender({
-    jobId: `job-${crypto.randomUUID()}`, accountId: job.accountId, idempotencyKey: crypto.randomUUID(),
-    correlationId: `admin-retry-${job.id}`, title: job.title, format: job.format,
+  const quote = existing
+    ? { id: existing.input?.quoteId, contractVersion: existing.input?.contractVersion }
+    : await repository.createQuote(job.accountId, binding.initiatingUser, {
+      projectId: binding.projectId, identityId: binding.identityId, audioAssetId, narrationConsentId: binding.narrationConsentId, format: job.format,
+    });
+  return repository.reserveRender({
+    ...reservation,
     input: {
       contractVersion: quote.contractVersion, quoteId: quote.id, narrationConsentId: binding.narrationConsentId,
       projectId: binding.projectId, identityId: binding.identityId, audioReference: { assetId: audioAssetId },
       initiatingUser: binding.initiatingUser,
     },
   });
-  return reserved.job;
 }
 
-// "Retry" means "run this exact, already-validated request again," which is
-// what customer support actually needs this for.
-async function handleRetryJob(jobId) {
-  const job = await getJob(jobId);
+async function handleRetryJob(jobId, {
+  getJob: readJob = getJob,
+  reserveRender: reserve = reserveRender,
+  standardNarrationRepository: standardRepository = standardNarrationRepository,
+  claimWorkflowStart: claim = claimWorkflowStart,
+  dispatchClaimedJob: dispatch = dispatchClaimedJob,
+} = {}) {
+  const job = await readJob(jobId);
   if (!job) return null;
-  let reservedJob;
-  if (job.provider === 'sadtalker') {
-    reservedJob = await handleRetryStandardJob(job);
-  } else if (job.provider === 'heygen') {
-    const newJobId = `job-${crypto.randomUUID()}`;
-    const reserved = await reserveRender({
-      jobId: newJobId, accountId: job.accountId, idempotencyKey: crypto.randomUUID(),
-      correlationId: `admin-retry-${job.id}`, provider: job.provider, title: job.title,
-      format: job.format, costCredits: job.costCredits, input: job.input,
-    });
-    reservedJob = reserved.job;
-  } else {
+  if (!['sadtalker', 'heygen'].includes(job.provider)) {
     throw Object.assign(new Error('Retry is only supported for HeyGen (Premium) and Standard jobs right now.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
   }
-  const claimed = await claimWorkflowStart(reservedJob.id);
-  if (claimed) await dispatchClaimedJob(reservedJob.id, job.provider);
-  return getJob(reservedJob.id);
+  // Each source job has one child retry. A further attempt can target that child.
+  const idempotencyKey = adminRetryKey(job.id);
+  const reservation = {
+    jobId: `job-${idempotencyKey}`, accountId: job.accountId, idempotencyKey,
+    correlationId: `admin-retry-${job.id}`, title: job.title, format: job.format,
+  };
+  const verifyRetry = existing => {
+    if (!existing) return null;
+    if (existing.id !== reservation.jobId || existing.accountId !== job.accountId || existing.provider !== job.provider
+      || existing.idempotencyKey !== idempotencyKey || existing.correlationId !== reservation.correlationId) {
+      throw Object.assign(new Error('Retry reservation does not match the original job.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+    }
+    return existing;
+  };
+  const existing = verifyRetry(await readJob(reservation.jobId));
+  if (existing && existing.status !== 'reserved') return { job: existing, replayed: true };
+  if (!existing && !['ready', 'failed', 'cancelled'].includes(job.status)) {
+    throw Object.assign(new Error('Wait for this render to finish or be resolved before retrying.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+  }
+
+  let reserved;
+  if (job.provider === 'sadtalker') {
+    try {
+      reserved = await reserveStandardRetry(job, reservation, standardRepository, existing);
+    } catch (error) {
+      // Concurrent requests may propose separate quotes. Revalidate the winning
+      // quote before claiming a reservation left behind before dispatch.
+      if (existing || error?.code !== STANDARD_NARRATION_REASON_CODES.IDEMPOTENCY_MISMATCH) throw error;
+      const raced = verifyRetry(await readJob(reservation.jobId));
+      if (!raced) throw error;
+      if (raced.status !== 'reserved') return { job: raced, replayed: true };
+      reserved = await reserveStandardRetry(job, reservation, standardRepository, raced);
+    }
+  } else {
+    reserved = await reserve({ ...reservation, provider: job.provider, costCredits: job.costCredits, input: job.input });
+  }
+  const retry = verifyRetry(reserved.job);
+  if (retry.status === 'reserved' && await claim(retry.id)) await dispatch(retry.id, job.provider);
+  return { job: await readJob(retry.id), replayed: reserved.replayed };
 }
 
 async function completeWatchdogSweep(deps, options) {
@@ -513,9 +536,9 @@ async function handlePost(req, res, operation, deps = {}) {
   if (operation === 'retry-job') {
     const jobId = String(payload.jobId || '').trim();
     if (!jobId) return send(res, 400, { ok: false, error: 'jobId is required.' });
-    const job = await handleRetryJob(jobId);
-    if (!job) return send(res, 404, { ok: false, error: 'Job not found.' });
-    return send(res, 200, { ok: true, job });
+    const result = await handleRetryJob(jobId, deps);
+    if (!result) return send(res, 404, { ok: false, error: 'Job not found.' });
+    return send(res, 200, { ok: true, ...result });
   }
   if (operation === 'watchdog-sweep') {
     const staleAfterMinutes = Number(payload.staleAfterMinutes) || undefined;
