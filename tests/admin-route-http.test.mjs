@@ -119,7 +119,7 @@ for (const provider of ['heygen', 'sadtalker']) {
     assert.equal(claims, 1);
     assert.deepEqual(dispatches, [[retry.id, provider]]);
     assert.equal(attempts.length, 2);
-    assert.match(attempts[0].idempotencyKey, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.match(attempts[0].idempotencyKey, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(attempts[0].idempotencyKey, attempts[1].idempotencyKey);
     assert.equal(attempts[0].jobId, attempts[1].jobId);
     if (provider === 'sadtalker') {

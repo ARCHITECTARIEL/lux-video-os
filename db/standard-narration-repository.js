@@ -29,7 +29,7 @@ import {
   standardNarrationSchemaReadiness,
 } from '../lib/standard-narration-contract.js';
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-([1-58])[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const FORMATS = new Set(['vertical', 'landscape', 'square']);
 const ENTITLEMENTS = new Set(['standardRendering', 'fullAccess', 'ownerAccess']);
@@ -48,9 +48,10 @@ function requireText(value, code = STANDARD_NARRATION_REASON_CODES.VALIDATION, m
   return normalized;
 }
 
-function requireUuid(value, code = STANDARD_NARRATION_REASON_CODES.VALIDATION) {
+function requireUuid(value, code = STANDARD_NARRATION_REASON_CODES.VALIDATION, { allowVersion8 = false } = {}) {
   const normalized = requireText(value, code, 80);
-  if (!UUID_PATTERN.test(normalized)) throw failure(code, 400);
+  const version = UUID_PATTERN.exec(normalized)?.[1];
+  if (!version || (version === '8' && !allowVersion8)) throw failure(code, 400);
   return normalized;
 }
 
@@ -491,7 +492,7 @@ export function createStandardNarrationRepository({
       requireActivation(activation, accountId);
       const binding = requestedBinding(accountId, input?.initiatingUser, input);
       jobId = requireText(jobId);
-      idempotencyKey = requireUuid(idempotencyKey);
+      idempotencyKey = requireUuid(idempotencyKey, STANDARD_NARRATION_REASON_CODES.VALIDATION, { allowVersion8: true });
       correlationId = requireText(correlationId);
       title = requireText(title, STANDARD_NARRATION_REASON_CODES.VALIDATION, 120);
       if (!FORMATS.has(format)) throw failure(STANDARD_NARRATION_REASON_CODES.VALIDATION, 400);

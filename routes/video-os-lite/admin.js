@@ -391,9 +391,9 @@ async function handleDeleteVideo(jobId) {
 const ADMIN_RETRY_UUID_NAMESPACE = Buffer.from('0ccdfab1fe2b44dbad6abe7a4924fa05', 'hex');
 
 function adminRetryKey(jobId) {
-  // UUIDv5 keeps the same reservation identity across repeated deliveries.
-  const bytes = crypto.createHash('sha1').update(ADMIN_RETRY_UUID_NAMESPACE).update(jobId).digest();
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  // UUIDv8 carries a namespaced SHA-256 digest for a stable reservation identity.
+  const bytes = crypto.createHash('sha256').update(ADMIN_RETRY_UUID_NAMESPACE).update(jobId).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   return bytes.subarray(0, 16).toString('hex').replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
 }
