@@ -22,7 +22,7 @@ import { isTesterAccountId } from '../lib/video-os-testers.js';
 import { standardNarrationRepository } from '../db/standard-narration-repository.js';
 import { accountHash } from '../lib/video-os-security.js';
 import { IDENTITY_CONSENT_POLICY_VERSION } from '../lib/video-os-identity-policy.js';
-import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
+import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION, STANDARD_NARRATION_REASON_CODES } from '../lib/standard-narration-contract.js';
 
 let dbAvailable = true;
 try {
@@ -59,6 +59,146 @@ function response() {
     end(body) { this.body = body ? JSON.parse(body) : undefined; },
   };
 }
+
+for (const provider of ['heygen', 'sadtalker']) {
+  test(`admin ${provider} retry reserves and dispatches once across concurrent requests and replays`, async () => {
+    const original = {
+      id: 'job-original', accountId: 'acct-test', provider, status: 'failed', title: 'Test', format: 'vertical', costCredits: 30,
+      input: { projectId: 'project-test', identityId: 'identity-test', narrationConsentId: 'consent-test', audioReference: { assetId: 'audio-test' }, initiatingUser: 'acct-test' },
+    };
+    const attempts = [];
+    const dispatches = [];
+    let quotes = 0;
+    let claims = 0;
+    let retry;
+    let releaseFirst;
+    const bothAttempted = new Promise(resolve => { releaseFirst = resolve; });
+    const reserve = async args => {
+      attempts.push(args);
+      if (attempts.length === 1) await bothAttempted;
+      else releaseFirst();
+      if (retry) {
+        if (provider === 'sadtalker') throw Object.assign(new Error('Quote already bound to another attempt.'), { code: STANDARD_NARRATION_REASON_CODES.IDEMPOTENCY_MISMATCH });
+        return { job: retry, replayed: true };
+      }
+      retry = { id: args.jobId, accountId: args.accountId, provider, correlationId: args.correlationId, idempotencyKey: args.idempotencyKey, status: 'reserved' };
+      return { job: retry, replayed: false };
+    };
+    const handler = createAdminHandler({
+      resolveAdminActor: () => 'admin_token', opsWriter: async () => {},
+      getJob: async id => id === original.id ? original : retry?.id === id ? retry : null,
+      reserveRender: reserve,
+      standardNarrationRepository: {
+        createQuote: async (accountId, actorId, binding) => {
+          assert.equal(accountId, original.accountId);
+          assert.equal(actorId, original.input.initiatingUser);
+          assert.equal(binding.narrationConsentId, original.input.narrationConsentId);
+          return { id: `quote-${++quotes}`, contractVersion: STANDARD_CONTRACT_VERSION };
+        },
+        reserveRender: reserve,
+      },
+      claimWorkflowStart: async () => { claims++; retry.status = 'workflow_started'; return retry; },
+      dispatchClaimedJob: async (...args) => { dispatches.push(args); },
+    });
+    const retryRequest = async (jobId = original.id) => {
+      const res = response();
+      await handler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId } }), res);
+      return res;
+    };
+
+    const results = await Promise.all([retryRequest(), retryRequest()]);
+    const replay = await retryRequest();
+    const activeChild = await retryRequest(retry.id);
+    assert.equal(activeChild.statusCode, 409);
+    for (const result of [...results, replay]) {
+      assert.equal(result.statusCode, 200);
+      assert.equal(result.body.job.id, retry.id);
+    }
+    assert.deepEqual(results.map(result => result.body.replayed).sort(), [false, true]);
+    assert.equal(replay.body.replayed, true);
+    assert.equal(claims, 1);
+    assert.deepEqual(dispatches, [[retry.id, provider]]);
+    assert.equal(attempts.length, 2);
+    assert.match(attempts[0].idempotencyKey, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(attempts[0].idempotencyKey, attempts[1].idempotencyKey);
+    assert.equal(attempts[0].jobId, attempts[1].jobId);
+    if (provider === 'sadtalker') {
+      assert.equal(quotes, 2);
+      assert.notEqual(attempts[0].input.quoteId, attempts[1].input.quoteId);
+    } else {
+      assert.equal(quotes, 0);
+      assert.equal(attempts[0].costCredits, original.costCredits);
+    }
+  });
+}
+
+test('admin Standard retry rejects revoked consent before reserving or dispatching', async () => {
+  const original = {
+    id: 'job-original', accountId: 'acct-test', provider: 'sadtalker', status: 'failed', title: 'Test', format: 'vertical',
+    input: { projectId: 'project-test', identityId: 'identity-test', narrationConsentId: 'consent-test', audioReference: { assetId: 'audio-test' }, initiatingUser: 'acct-test' },
+  };
+  const handler = createAdminHandler({
+    resolveAdminActor: () => 'admin_token', opsWriter: async () => {},
+    getJob: async id => id === original.id ? original : null,
+    standardNarrationRepository: {
+      createQuote: async () => { throw Object.assign(new Error('Consent is no longer active.'), { statusCode: 409 }); },
+      reserveRender: async () => assert.fail('consent denial must stop before reservation'),
+    },
+    claimWorkflowStart: async () => assert.fail('consent denial must stop before claim'),
+    dispatchClaimedJob: async () => assert.fail('consent denial must stop before dispatch'),
+  });
+  const res = response();
+  await handler(request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId: original.id } }), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.error, 'Consent is no longer active.');
+});
+
+test('admin Standard retry resumes a saved reservation using its original retry quote', async () => {
+  const original = {
+    id: 'job-original', accountId: 'acct-test', provider: 'sadtalker', status: 'failed', title: 'Test', format: 'vertical',
+    input: { projectId: 'project-test', identityId: 'identity-test', narrationConsentId: 'consent-test', audioReference: { assetId: 'audio-test' }, initiatingUser: 'acct-test' },
+  };
+  let retry;
+  let quoteCount = 0;
+  let claimCount = 0;
+  const dispatches = [];
+  const handler = createAdminHandler({
+    resolveAdminActor: () => 'admin_token', opsWriter: async () => {},
+    getJob: async id => id === original.id ? original : retry?.id === id ? retry : null,
+    standardNarrationRepository: {
+      createQuote: async () => ({ id: `quote-${++quoteCount}`, contractVersion: STANDARD_CONTRACT_VERSION }),
+      reserveRender: async args => {
+        if (retry) {
+          assert.equal(args.input.quoteId, retry.input.quoteId);
+          assert.equal(args.idempotencyKey, retry.idempotencyKey);
+          return { job: retry, replayed: true };
+        }
+        retry = { id: args.jobId, accountId: args.accountId, provider: original.provider, input: args.input, correlationId: args.correlationId, idempotencyKey: args.idempotencyKey, status: 'reserved' };
+        return { job: retry, replayed: false };
+      },
+    },
+    claimWorkflowStart: async () => {
+      if (++claimCount === 1) throw Object.assign(new Error('Temporary database failure.'), { statusCode: 503 });
+      retry.status = 'workflow_started';
+      return retry;
+    },
+    dispatchClaimedJob: async (...args) => { dispatches.push(args); },
+  });
+  const retryRequest = () => request({ method: 'POST', url: '/api/video-os-lite/admin?operation=retry-job', body: { jobId: original.id } });
+  const interrupted = response();
+  await handler(retryRequest(), interrupted);
+  assert.equal(interrupted.statusCode, 503);
+  assert.equal(retry.status, 'reserved');
+  assert.deepEqual(dispatches, []);
+
+  const recovered = response();
+  await handler(retryRequest(), recovered);
+  assert.equal(recovered.statusCode, 200);
+  assert.equal(recovered.body.job.id, retry.id);
+  assert.equal(recovered.body.replayed, true);
+  assert.equal(quoteCount, 1);
+  assert.deepEqual(dispatches, [[retry.id, 'sadtalker']]);
+});
 
 test('admin 5xx exposes only approved app codes while 4xx adds no code', async () => {
   for (const [statusCode, sourceCode, expectedCode] of [

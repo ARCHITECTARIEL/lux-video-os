@@ -1,20 +1,10 @@
-// Customer -> team feedback channel. Found missing entirely during this
-// session's admin-console audit: the only contact mechanism anywhere in the
-// product was a personal mailto: link buried in /privacy and /terms, framed
-// around data-deletion requests, and a failed job showed no reference a
-// customer could quote. This closes both gaps at once: every report is
-// logged as a real ops_events row (so it shows up in the admin console's
-// existing Activity tab immediately, searchable by account/job, with zero
-// new admin UI needed), and is additionally emailed in real time if
-// VIDEO_OS_SUPPORT_EMAIL is configured -- deliberately off by default
-// (the owner chose to decide the destination address later), matching this
-// project's established pattern of shipping the mechanism before the
-// specific destination is chosen.
+// Reports are stored for the admin console's Activity tab. A configured
+// support mailbox also receives a best-effort notification after storage.
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { handleOptions, readJson, send, sessionFromRequest } from '../../lib/video-os-account.js';
 import { consumeRateLimit, getJob } from '../../db/repositories.js';
-import { logOpsEvent } from '../../lib/ops-log.js';
+import { prepareOpsEvent, writeOpsEvent } from '../../lib/ops-log.js';
 import { sendSupportReportEmail } from '../../lib/video-os-notifications.js';
 
 const requestSchema = z.object({
@@ -22,11 +12,13 @@ const requestSchema = z.object({
   message: z.string().trim().min(1).max(2000),
 }).strict();
 
+const reportUnavailable = { ok: false, code: 'support_unavailable', error: 'Could not save your report. Try again later.' };
+
 export function createSupportHandler({
   authenticate = sessionFromRequest,
   rateLimit = consumeRateLimit,
   getJobById = getJob,
-  opsLog = logOpsEvent,
+  opsWriter,
   sendEmail = sendSupportReportEmail,
   hourlyLimit = () => Number(process.env.VIDEO_OS_SUPPORT_REPORT_HOURLY_LIMIT || 5),
   newCorrelationId = () => crypto.randomUUID(),
@@ -45,9 +37,9 @@ export function createSupportHandler({
     const parsed = requestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { ok: false, code: 'invalid_request', error: 'A message is required.' });
 
-    let allowed = true;
+    let allowed;
     try { allowed = await rateLimit({ accountId, key: `support-report:hourly:${accountId}`, limit: hourlyLimit(), windowMs: 60 * 60 * 1000 }); }
-    catch { /* a rate-limit check failure should not block someone trying to report a real problem */ }
+    catch { return send(res, 503, reportUnavailable); }
     if (!allowed) return send(res, 429, { ok: false, code: 'rate_limited', error: 'Too many reports submitted recently. Try again later.' });
 
     let job = null;
@@ -57,24 +49,18 @@ export function createSupportHandler({
       if (job && job.accountId !== accountId) job = null;
     }
     const correlationId = newCorrelationId();
+    const message = parsed.data.message;
+    const details = { jobId: job?.id ?? null, jobStatus: job?.status ?? null, jobProvider: job?.provider ?? null };
+    const { row } = prepareOpsEvent({ event: 'customer.problem_reported', accountId, correlationId, level: 'warn', jobId: job?.id, message, details });
+    if (!(await writeOpsEvent(row, opsWriter, { audit: true }))) return send(res, 503, reportUnavailable);
+
     let notified = false;
     if (String(env.VIDEO_OS_SUPPORT_EMAIL || '').trim()) {
       try {
-        await sendEmail({ accountId, correlationId, jobId: job?.id ?? null, jobStatus: job?.status ?? null, jobProvider: job?.provider ?? null, message: parsed.data.message });
+        await sendEmail({ accountId, correlationId, message, ...details });
         notified = true;
-      } catch { /* best-effort: the ops_events row below is the real, always-on guarantee */ }
+      } catch { /* The report is already saved. */ }
     }
-    try {
-      opsLog({
-        event: 'customer.problem_reported',
-        accountId,
-        correlationId,
-        level: 'warn',
-        jobId: job?.id,
-        message: parsed.data.message,
-        details: { jobId: job?.id ?? null, jobStatus: job?.status ?? null, jobProvider: job?.provider ?? null, notified },
-      });
-    } catch { /* logging must never block the response a customer sees */ }
     return send(res, 200, { ok: true, correlationId, notified });
   };
 }
