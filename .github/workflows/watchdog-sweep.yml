@@ -34,6 +34,8 @@ jobs:
           VIDEO_OS_CRON_SECRET: ${{ secrets.VIDEO_OS_CRON_SECRET }}
           WATCHDOG_FALLBACK_ONLY: ${{ github.event_name == 'schedule' }}
         run: |
-          export EXPECTED_GIT_SHA="$(git rev-parse HEAD)"
+          release_pair="$(node -e 'const release = require("./config/watchdog-production-release.json"); console.log(release.deploymentId, release.gitSha)')"
+          read -r EXPECTED_DEPLOYMENT_ID EXPECTED_GIT_SHA <<< "$release_pair"
+          export EXPECTED_DEPLOYMENT_ID EXPECTED_GIT_SHA
           export MAIN_HEAD_EPOCH="$(git log -1 --format=%ct HEAD)"
           bash scripts/watchdog-check.sh
