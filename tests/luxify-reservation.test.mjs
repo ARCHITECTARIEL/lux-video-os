@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mock, test } from 'node:test';
 
 import * as schema from '../db/schema.js';
+import { LUXIFY_ADDITIONAL_ACCOUNTS_ENV, LUXIFY_ACCOUNT_PIN_ENV } from '../lib/luxify-account-policy.js';
 import {
   LUXIFY_CONTRACT_VERSION,
   LUXIFY_PROVIDER_CAPABILITY,
@@ -330,6 +331,22 @@ test('feature, exact account, current cost, and Premium authority gate reservati
   await assert.rejects(repository.reserveRender(request(), trusted()), { failureCategory: 'ENTITLEMENT' });
   assert.equal(denied.jobs.length, 0);
   assert.equal(denied.credit.reserved, 0);
+});
+
+test('an additional workspace reserves its own quoted credits while the owner pin stays set', async () => {
+  const state = databaseFixture();
+  const pin = process.env[LUXIFY_ACCOUNT_PIN_ENV];
+  process.env[LUXIFY_ACCOUNT_PIN_ENV] = 'pinned-owner-account';
+  process.env[LUXIFY_ADDITIONAL_ACCOUNTS_ENV] = ACCOUNT;
+  try {
+    const reserved = await repository.reserveRender(request(), trusted());
+    assert.equal(reserved.job.accountId, ACCOUNT);
+    assert.equal(reserved.job.input.renderAuthorization.accountId, ACCOUNT);
+    assert.equal(state.credit.reserved, 41);
+  } finally {
+    process.env[LUXIFY_ACCOUNT_PIN_ENV] = pin;
+    delete process.env[LUXIFY_ADDITIONAL_ACCOUNTS_ENV];
+  }
 });
 } else {
   test('LUXIFY reservation and replay scenarios', () => {

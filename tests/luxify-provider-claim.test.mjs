@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mock, test } from 'node:test';
 
 import * as schema from '../db/schema.js';
+import { LUXIFY_ADDITIONAL_ACCOUNTS_ENV, LUXIFY_ACCOUNT_PIN_ENV } from '../lib/luxify-account-policy.js';
 import { heygenSubmissionIdentity } from '../lib/heygen-provider-safety.js';
 import {
   LUXIFY_CONTRACT_VERSION,
@@ -400,6 +401,29 @@ test('authority drift, Premium revocation, and malformed mode fail before provid
     jobId: state.job.id, stageTo: 'provider_submitting', eventType: 'provider.submit_started', providerBinding: PROVIDER_BINDING,
   }, trusted()), error => ['LUXIFY_JOB_BINDING_INVALID', 'LUXIFY_CONTRACT_INVALID'].includes(error.code));
   assert.equal(operationClaims.length, 0);
+});
+
+test('provider claim admits the additional workspace and rejects it after removal', async () => {
+  const pin = process.env[LUXIFY_ACCOUNT_PIN_ENV];
+  process.env[LUXIFY_ACCOUNT_PIN_ENV] = 'pinned-owner-account';
+  process.env[LUXIFY_ADDITIONAL_ACCOUNTS_ENV] = ACCOUNT;
+  try {
+    const state = databaseFixture();
+    const submission = {
+      jobId: state.job.id, stageTo: 'provider_submitting', eventType: 'provider.submit_started', providerBinding: PROVIDER_BINDING,
+    };
+    const claimed = await repository.transitionJob(submission, trusted());
+    assert.equal(claimed.status, 'provider_submitting');
+    assert.equal(operationClaims.length, 1);
+
+    delete process.env[LUXIFY_ADDITIONAL_ACCOUNTS_ENV];
+    const removed = databaseFixture();
+    await assert.rejects(repository.transitionJob({ ...submission, jobId: removed.job.id }, trusted()), { code: 'LUXIFY_ACCOUNT_NOT_PINNED' });
+    assert.equal(operationClaims.length, 0);
+  } finally {
+    process.env[LUXIFY_ACCOUNT_PIN_ENV] = pin;
+    delete process.env[LUXIFY_ADDITIONAL_ACCOUNTS_ENV];
+  }
 });
 
 test('a claimed or uncertain LUXIFY submission is never re-claimed or released as unsubmitted', async () => {
