@@ -32,6 +32,8 @@ Set `VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING=true` on an authorized production candid
 
 ## Rollback preparation
 
+The GitHub watchdog fallback reads its expected Vercel deployment ID and Git SHA from `config/watchdog-production-release.json`. After an approved cutover or rollback, update the pair together using the stable production alias and `/api/health` readbacks. The watchdog workflow checks out `main` for its code, while its target stays bound to the approved production release. On a deployment mismatch, the workflow skips the sweep during its 20-minute grace period from the latest `main` commit and fails closed afterward.
+
 The read-only September 30 alias readback names deployment `dpl_AEUWrAaSPEyvNjkkZxCbDAg427WP` for production project `prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW`; recorded Git SHA is `a04e59513e7cbd5684bf56790311d2ab14676499`. Metadata expires after 24 hours and is not source-byte attestation. A bare `sourceByteAttestation:true` cannot clear the gate; an independent byte-attestation verifier is still required. `config/release-baseline.json` explicitly records that limit and the manifest retains a blocking gate.
 
 Before an authorized release, refresh the stable alias and verify the prior deployment remains usable with the proposed database/storage format. Preserve a private schema/reference backup and exact migration plan. Prefer additive schema changes; do not automatically down-migrate or delete private media during rollback. App rollback selects the independently verified prior deployment only under the approved release scope, followed by owner/fresh-session/download and denial checks. This prompt ran no rollback or production mutation.

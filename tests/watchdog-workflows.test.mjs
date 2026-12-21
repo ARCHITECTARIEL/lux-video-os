@@ -19,8 +19,10 @@ const posixPath = (value) => value.replaceAll('\\', '/');
 
 const mainSha = 'a'.repeat(40);
 const deployedSha = 'b'.repeat(40);
+const deploymentId = 'dpl_ExpectedProduction';
 const nowEpoch = Date.parse('2026-10-15T12:00:00.000Z') / 1000;
 const productionHealth = (value) => JSON.stringify({
+  deploymentId,
   ...value,
   env: 'production',
   checks: { releaseIdentity: { ok: true }, ...value.checks },
@@ -103,6 +105,7 @@ async function runScript(t, script, overrides = {}) {
   const healthBody = JSON.stringify({
     status: 'ok',
     gitSha: mainSha,
+    deploymentId,
     env: 'production',
     checks: { releaseIdentity: { ok: true }, watchdog: { lastSweepAt: new Date((nowEpoch - 600) * 1000).toISOString() } },
   });
@@ -110,6 +113,7 @@ async function runScript(t, script, overrides = {}) {
     ...process.env,
     VIDEO_OS_BASE_URL: 'https://video.example',
     VIDEO_OS_CRON_SECRET: 'test-cron-secret',
+    EXPECTED_DEPLOYMENT_ID: deploymentId,
     EXPECTED_GIT_SHA: mainSha,
     MAIN_HEAD_EPOCH: String(nowEpoch - 3600),
     NOW_EPOCH: String(nowEpoch),
@@ -153,6 +157,15 @@ test('watchdog fails closed when the production URL or cron secret is missing', 
   assert.equal(missingSecret.calls, '');
 });
 
+test('watchdog fails before a request when the approved production pair is missing or invalid', { skip: !bashAvailable }, async (t) => {
+  for (const overrides of [{ EXPECTED_DEPLOYMENT_ID: '' }, { EXPECTED_GIT_SHA: 'invalid' }]) {
+    const result = await runScript(t, watchdogScript, overrides);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /EXPECTED_DEPLOYMENT_ID.*EXPECTED_GIT_SHA/);
+    assert.equal(result.calls, '');
+  }
+});
+
 test('watchdog rejects a same-SHA Preview or an unsealed production health before POST', { skip: !bashAvailable }, async (t) => {
   for (const health of [
     { status: 'ok', gitSha: mainSha, env: 'preview', checks: { releaseIdentity: { ok: true } } },
@@ -181,13 +194,13 @@ test('watchdog rejects HTML and degraded health responses before the sweep', { s
   assert.equal(degraded.calls.trim().split(/\r?\n/).length, 1);
 });
 
-test('watchdog rejects a stale deployed SHA after the main push grace period', { skip: !bashAvailable }, async (t) => {
+test('watchdog rejects a different deployed SHA after the main push grace period', { skip: !bashAvailable }, async (t) => {
   const result = await runScript(t, watchdogScript, {
     MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: deployedSha }),
     MAIN_HEAD_EPOCH: String(nowEpoch - 1201),
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /::error::.*does not match main.*20-minute/i);
+  assert.match(result.stderr, /::error::.*does not match approved release.*20-minute/i);
   assert.equal(result.calls.trim().split(/\r?\n/).length, 1);
 
   const missingPushTime = await runScript(t, watchdogScript, {
@@ -197,6 +210,24 @@ test('watchdog rejects a stale deployed SHA after the main push grace period', {
   assert.equal(missingPushTime.status, 1);
   assert.match(missingPushTime.stderr, /::error::.*MAIN_HEAD_EPOCH is missing or invalid/i);
   assert.equal(missingPushTime.calls.trim().split(/\r?\n/).length, 1);
+});
+
+test('watchdog rejects a different deployment ID even when the deployed SHA matches', { skip: !bashAvailable }, async (t) => {
+  const result = await runScript(t, watchdogScript, {
+    MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: mainSha, deploymentId: 'dpl_DifferentProduction' }),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /dpl_DifferentProduction.*does not match approved release.*dpl_ExpectedProduction/);
+  assert.equal(result.calls, 'GET https://video.example/api/health\n');
+});
+
+test('watchdog rejects an unsupported health status even with the approved release identity', { skip: !bashAvailable }, async (t) => {
+  const result = await runScript(t, watchdogScript, {
+    MOCK_HEALTH_BODY: productionHealth({ status: 'unknown', gitSha: mainSha }),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /invalid status/);
+  assert.equal(result.calls, 'GET https://video.example/api/health\n');
 });
 
 test('watchdog allows deployment grace for a fresh main push and does not sweep the old deployment', { skip: !bashAvailable }, async (t) => {
@@ -271,7 +302,8 @@ test('watchdog passes only after health, sweep, and all strict route probes pass
 test('scheduled GitHub fallback skips a fresh native sweep and runs for a stale-only degraded health state', { skip: !bashAvailable }, async (t) => {
   const healthy = await runScript(t, watchdogScript, {
     WATCHDOG_FALLBACK_ONLY: 'true',
-    MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: mainSha,
+    EXPECTED_GIT_SHA: deployedSha,
+    MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: deployedSha,
       checks: { db: { ok: true }, blob: { ok: true }, provider: { ok: true },
         watchdog: { ok: true, lastSweepAt: new Date((nowEpoch - 600) * 1000).toISOString() } } }),
   });
@@ -281,7 +313,8 @@ test('scheduled GitHub fallback skips a fresh native sweep and runs for a stale-
 
   const aging = await runScript(t, watchdogScript, {
     WATCHDOG_FALLBACK_ONLY: 'true',
-    MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: mainSha,
+    EXPECTED_GIT_SHA: deployedSha,
+    MOCK_HEALTH_BODY: productionHealth({ status: 'ok', gitSha: deployedSha,
       checks: { db: { ok: true }, blob: { ok: true }, provider: { ok: true },
         watchdog: { ok: true, lastSweepAt: new Date((nowEpoch - 26 * 60) * 1000).toISOString() } } }),
   });
@@ -459,6 +492,12 @@ test('watchdog and heartbeat workflows parse and invoke the extracted scripts on
   const stripeRaw = await readFile(resolve(root, '.github/workflows/stripe-reconciliation.yml'), 'utf8');
   assert.match(stripeRaw, /Authorization: Bearer \$CRON_SECRET/);
   assert.match(watchdog.jobs.sweep.steps.at(-1).run, /MAIN_HEAD_EPOCH="\$\(git log -1 --format=%ct HEAD\)"/);
+  assert.match(watchdog.jobs.sweep.steps.at(-1).run, /watchdog-production-release\.json/);
+  assert.match(watchdog.jobs.sweep.steps.at(-1).run, /export EXPECTED_DEPLOYMENT_ID EXPECTED_GIT_SHA/);
+  assert.doesNotMatch(watchdog.jobs.sweep.steps.at(-1).run, /git rev-parse HEAD/);
+  const release = JSON.parse(await readFile(resolve(root, 'config/watchdog-production-release.json'), 'utf8'));
+  assert.match(release.deploymentId, /^dpl_[A-Za-z0-9]+$/);
+  assert.match(release.gitSha, /^[0-9a-f]{40}$/);
   assert.doesNotMatch(watchdogRaw, /repository\.pushed_at/);
   assert.match(watchdogRaw, /configured since September 21, 2026/);
   assert.doesNotMatch(watchdogRaw, /skipping this run|neither .* exists yet/i);

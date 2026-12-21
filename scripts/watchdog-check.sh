@@ -12,6 +12,7 @@ warning() {
 
 base_url="${VIDEO_OS_BASE_URL:-}"
 cron_secret="${VIDEO_OS_CRON_SECRET:-}"
+expected_deployment_id="${EXPECTED_DEPLOYMENT_ID:-}"
 expected_git_sha="${EXPECTED_GIT_SHA:-}"
 curl_bin="${CURL_BIN:-curl}"
 source "$(dirname "${BASH_SOURCE[0]}")/main-head-grace.sh"
@@ -21,8 +22,8 @@ if [[ -z "$base_url" || -z "$cron_secret" ]]; then
   exit 1
 fi
 
-if [[ -z "$expected_git_sha" ]]; then
-  error 'EXPECTED_GIT_SHA is required to bind the sweep to the current main commit.'
+if [[ ! "$expected_deployment_id" =~ ^dpl_[A-Za-z0-9]+$ || ! "$expected_git_sha" =~ ^[0-9a-f]{40}$ ]]; then
+  error 'EXPECTED_DEPLOYMENT_ID and EXPECTED_GIT_SHA must identify the approved production release.'
   exit 1
 fi
 
@@ -82,7 +83,7 @@ require_json_content_type() {
 }
 
 # Health is intentionally first: only watchdog-only failures may trigger a
-# recovery sweep; never sweep a deployment that is not the current main SHA.
+# recovery sweep; bind it to the approved production deployment and revision.
 request GET 'Health' "$base_url/api/health" health || exit 1
 if [[ "$HTTP_STATUS" != '200' && "$HTTP_STATUS" != '503' ]]; then
   error "Health request failed with HTTP $HTTP_STATUS."
@@ -103,9 +104,10 @@ if ! health_fields=$(node - "$work_dir/health.body" 2>/dev/null <<'NODE'
 const fs = require('node:fs');
 const value = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 if (!value || typeof value !== 'object' || Array.isArray(value)) process.exit(1);
-if (typeof value.status !== 'string' || typeof value.gitSha !== 'string') process.exit(1);
+if (!['ok', 'degraded', 'fail'].includes(value.status)) process.exit(1);
 if (value.env !== 'production' || value.checks?.releaseIdentity?.ok !== true) process.exit(1);
-if (!/^[0-9a-f]{40}$/i.test(value.gitSha)) process.exit(1);
+if (typeof value.gitSha !== 'string' || value.gitSha.length !== 40 || !/^[0-9a-f]{40}$/i.test(value.gitSha)) process.exit(1);
+if (typeof value.deploymentId !== 'string' || value.deploymentId !== value.deploymentId.trim() || !/^dpl_[A-Za-z0-9]+$/.test(value.deploymentId)) process.exit(1);
 const staleOnly = (value.status === 'degraded' || value.status === 'fail')
   && value.checks?.watchdog?.ok === false
   && value.checks?.db?.ok === true
@@ -117,10 +119,10 @@ const sweepAgeSeconds = nowEpoch - Math.floor(sweepAt / 1000);
 // Leave 20 minutes to recover before the 45-minute heartbeat contract expires.
 const fallbackNotNeeded = Number.isFinite(sweepAgeSeconds)
   && sweepAgeSeconds >= -120 && sweepAgeSeconds <= 25 * 60;
-process.stdout.write(`${value.status}\n${value.gitSha}\n${fallbackNotNeeded}\n${staleOnly}\n`);
+process.stdout.write(`${value.status}\n${value.gitSha}\n${fallbackNotNeeded}\n${staleOnly}\n${value.deploymentId}\n`);
 NODE
 ); then
-  error 'Health response lacks a verified production release identity.'
+  error 'Health response has an invalid status or lacks a verified production release identity.'
   exit 1
 fi
 
@@ -128,6 +130,7 @@ health_status="$(printf '%s\n' "$health_fields" | sed -n '1p')"
 deployed_git_sha="$(printf '%s\n' "$health_fields" | sed -n '2p')"
 fallback_not_needed="$(printf '%s\n' "$health_fields" | sed -n '3p')"
 stale_only="$(printf '%s\n' "$health_fields" | sed -n '4p')"
+deployed_id="$(printf '%s\n' "$health_fields" | sed -n '5p')"
 
 if { [[ "$HTTP_STATUS" == '200' ]] && [[ "$health_status" != 'ok' && ( "$health_status" != 'degraded' || "$stale_only" != 'true' ) ]]; } ||
   { [[ "$HTTP_STATUS" == '503' ]] && [[ "$health_status" != 'fail' || "$stale_only" != 'true' ]]; }; then
@@ -135,19 +138,19 @@ if { [[ "$HTTP_STATUS" == '200' ]] && [[ "$health_status" != 'ok' && ( "$health_
   exit 1
 fi
 
-if [[ "$deployed_git_sha" != "$expected_git_sha" ]]; then
+if [[ "$deployed_id" != "$expected_deployment_id" || "$deployed_git_sha" != "$expected_git_sha" ]]; then
   age_seconds=''
   if ! age_seconds="$(main_head_age_seconds)"; then
-    error 'The deployed SHA differs from main and MAIN_HEAD_EPOCH is missing or invalid.'
+    error 'The deployed release differs from the approved release and MAIN_HEAD_EPOCH is missing or invalid.'
     exit 1
   fi
 
   if (( age_seconds <= 1200 )); then
-    warning "Production is still on $deployed_git_sha while main is $expected_git_sha; allowing the 20-minute deployment grace period and skipping this sweep."
+    warning "Production is on $deployed_id ($deployed_git_sha), expected $expected_deployment_id ($expected_git_sha); allowing the 20-minute deployment grace period and skipping this sweep."
     exit 0
   fi
 
-  error "Production SHA $deployed_git_sha does not match main SHA $expected_git_sha after the 20-minute deployment grace period."
+  error "Production release $deployed_id ($deployed_git_sha) does not match approved release $expected_deployment_id ($expected_git_sha) after the 20-minute deployment grace period."
   exit 1
 fi
 
@@ -218,4 +221,4 @@ then
   exit 1
 fi
 
-printf 'Watchdog check passed for main SHA %s.\n' "$expected_git_sha"
+printf 'Watchdog check passed for production release %s (%s).\n' "$expected_deployment_id" "$expected_git_sha"
