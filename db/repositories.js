@@ -15,6 +15,7 @@ import {
   luxifyFormatForAspectRatio,
 } from '../lib/luxify-contract.js';
 import { assertPersistedLuxifyJob } from '../lib/luxify-job-binding.js';
+import { isLuxifyAccountAllowed } from '../lib/luxify-account-policy.js';
 import {
   configuredLuxifyCredits,
   digestLuxifyLookBindings,
@@ -241,7 +242,6 @@ function assertPersistedScriptedQuoteProof(job, intent) {
 
 const ALLOW_LUXIFY_TEST_AUTHORITY = String(process.env.NODE_TEST_CONTEXT || '').startsWith('child');
 const LUXIFY_FEATURE_FLAG = 'VIDEO_OS_LUXIFY_ENABLED';
-const LUXIFY_ACCOUNT_PIN_ENV = 'VIDEO_OS_LUXIFY_ACCOUNT_ID';
 const PREMIUM_PRESENTER_RENDER_MODE = 'premium_presenter_v1';
 const PREMIUM_PRESENTER_INPUT_KEYS = new Set([
   'contractVersion', 'tier', 'renderMode', 'projectId', 'identityId', 'script',
@@ -374,8 +374,7 @@ function assertLuxifyActivation({ accountId, provider, tier, title, format, cost
   if (String(env[LUXIFY_FEATURE_FLAG] || '').trim().toLowerCase() !== 'true') {
     throw luxifyFailure('LUXIFY_DISABLED', 'LUXIFY rendering is disabled.', 503, 'CONFIG_MISSING');
   }
-  if (!String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim()
-    || String(env[LUXIFY_ACCOUNT_PIN_ENV]).trim() !== accountId) {
+  if (!isLuxifyAccountAllowed(accountId, env)) {
     throw luxifyFailure('LUXIFY_ACCOUNT_NOT_PINNED', 'This account is not authorized for LUXIFY.', 403, 'ENTITLEMENT');
   }
   const configuredCost = configuredLuxifyCredits(intent.resolution, env);
@@ -496,8 +495,7 @@ function assertPersistedLuxifyActivation(job, env = process.env) {
   if (String(env[LUXIFY_FEATURE_FLAG] || '').trim().toLowerCase() !== 'true') {
     throw luxifyFailure('LUXIFY_DISABLED', 'LUXIFY rendering is disabled.', 503, 'CONFIG_MISSING');
   }
-  if (!String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim()
-    || String(env[LUXIFY_ACCOUNT_PIN_ENV]).trim() !== job.accountId) {
+  if (!isLuxifyAccountAllowed(job.accountId, env)) {
     throw luxifyFailure('LUXIFY_ACCOUNT_NOT_PINNED', 'This account is not authorized for LUXIFY.', 403, 'ENTITLEMENT');
   }
   if (configuredLuxifyCredits(persisted.intent.resolution, env) !== job.costCredits) {

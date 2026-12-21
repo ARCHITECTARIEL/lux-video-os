@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import workspaceHandler from '../api/video-os-lite/workspace.js';
+import { LUXIFY_ADDITIONAL_ACCOUNTS_ENV } from '../lib/luxify-account-policy.js';
 import { LUXIFY_CONTRACT_VERSION } from '../lib/luxify-contract.js';
 import { verifyLuxifyQuote } from '../lib/luxify-quote.js';
 import {
@@ -15,6 +16,7 @@ import {
 
 const ORIGIN = 'https://video.example';
 const ACCOUNT = 'owner-account';
+const ADDITIONAL_ACCOUNT = 'second-pilot-account';
 const PROJECT = '11111111-1111-4111-8111-111111111111';
 const LOOK_A = '22222222-2222-4222-8222-222222222222';
 const LOOK_B = '33333333-3333-4333-8333-333333333333';
@@ -166,6 +168,30 @@ test('GET capability is default-off and never consults eligibility while gates a
   assert.equal(calls.authorize.length, 0);
   assert.equal(calls.eligibility.length, 0);
   assert.equal(calls.runtime.length, 0);
+});
+
+test('Luxify capability accepts the pinned owner and the exact additional workspace', async () => {
+  const environment = activeEnv({ [LUXIFY_ADDITIONAL_ACCOUNTS_ENV]: ` ${ADDITIONAL_ACCOUNT}, * ` });
+  for (const accountId of [ACCOUNT, ADDITIONAL_ACCOUNT, `${ADDITIONAL_ACCOUNT}-other`]) {
+    const { handler, calls } = fixture({ environment, authenticate: () => ({ accountId }) });
+    const res = response();
+    await handler(request(), res);
+    assert.equal(res.statusCode, 200);
+    const admitted = accountId === ACCOUNT || accountId === ADDITIONAL_ACCOUNT;
+    assert.equal(res.body.capabilities.available, admitted);
+    assert.deepEqual(calls.authorize, admitted ? [{ accountId, tier: 'premium' }] : []);
+    assert.deepEqual(calls.eligibility, admitted ? [{ accountId }] : []);
+    if (!admitted) assert.deepEqual(res.body.capabilities.reasons, ['account_not_pinned']);
+  }
+
+  const { handler, calls } = fixture({
+    environment: { ...environment, [LUXIFY_ACCOUNT_PIN_ENV]: '' },
+    authenticate: () => ({ accountId: ADDITIONAL_ACCOUNT }),
+  });
+  const res = response();
+  await handler(request(), res);
+  assert.deepEqual(res.body.capabilities.reasons, ['account_not_pinned']);
+  assert.deepEqual(calls.authorize, []);
 });
 
 test('protected stage accepts capability, draft, and quote requests from the exact stage host', async () => {
@@ -579,6 +605,32 @@ test('each downstream execution flag independently blocks capability and new quo
     assert.equal(blocked.calls.authorize.length, 0, label);
     assert.equal(blocked.calls.eligibility.length, 0, label);
   }
+});
+
+test('canonical preflight requires the additional workspace’s own retained binding', async () => {
+  const projectId = 'prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW';
+  const env = runtimeEnv({
+    VIDEO_OS_PUBLIC_ORIGIN: ORIGIN, VIDEO_OS_LUXIFY_LIVE_FRESH_BINDING: 'true',
+    VERCEL_ENV: 'production', VERCEL_PROJECT_ID: projectId,
+    [LUXIFY_ACCOUNT_PIN_ENV]: ACCOUNT,
+    [LUXIFY_ADDITIONAL_ACCOUNTS_ENV]: ADDITIONAL_ACCOUNT,
+    VIDEO_OS_IDENTITY_ALLOWED_ACCOUNT_IDS: `${ACCOUNT},${ADDITIONAL_ACCOUNT}`,
+  });
+  const scope = { provider: 'heygen', scopeType: 'space', environment: 'production', projectId };
+  const calls = [];
+  const options = {
+    env, accountId: ADDITIONAL_ACCOUNT,
+    loadRetainedMarker: async () => ({ reviewed: true }),
+    assertRetainedBinding: value => value,
+  };
+  assert.deepEqual(await defaultLuxifyRuntimePreflight({
+    ...options,
+    resolveRetainedBinding: async ({ accountId }) => { calls.push(accountId); return { ...scope, applicationAccountId: accountId }; },
+  }), { ready: true, reasons: [] });
+  assert.deepEqual(calls, [ADDITIONAL_ACCOUNT]);
+  assert.deepEqual(await defaultLuxifyRuntimePreflight({
+    ...options, resolveRetainedBinding: async () => ({ ...scope, applicationAccountId: ACCOUNT }),
+  }), { ready: false, reasons: ['provider_qualification_unavailable'] });
 });
 
 test('save-project accepts only browser intent and rechecks selected exact eligibility', async () => {

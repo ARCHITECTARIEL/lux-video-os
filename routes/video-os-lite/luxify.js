@@ -8,6 +8,7 @@ import { consumeRateLimit, requirePersistedRenderAuthorization } from '../../db/
 import { luxifyRepository } from '../../db/luxify-repository.js';
 import { resolveDatabaseLuxifyEligibility } from '../../db/luxify-consent-repository.js';
 import { providerCreationActivationStatus } from '../../db/provider-reconciliation-repository.js';
+import { isLuxifyAccountAllowed } from '../../lib/luxify-account-policy.js';
 import {
   LUXIFY_ASPECT_RATIOS,
   LUXIFY_CONTRACT_VERSION,
@@ -37,7 +38,7 @@ import {
 import { loadPinnedHeygenSpaceMarkerManifest } from '../../lib/heygen-space-marker.js';
 
 export const LUXIFY_FEATURE_FLAG = 'VIDEO_OS_LUXIFY_ENABLED';
-export const LUXIFY_ACCOUNT_PIN_ENV = 'VIDEO_OS_LUXIFY_ACCOUNT_ID';
+export { LUXIFY_ACCOUNT_PIN_ENV } from '../../lib/luxify-account-policy.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PROVIDER_ID = /^[A-Za-z0-9_.:-]{1,255}$/;
@@ -130,7 +131,7 @@ function hourlyLimit(env) {
 function staticGateReasons(accountId, env) {
   const reasons = [];
   if (String(env[LUXIFY_FEATURE_FLAG] || '').trim().toLowerCase() !== 'true') reasons.push('feature_disabled');
-  if (!String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() || String(env[LUXIFY_ACCOUNT_PIN_ENV]).trim() !== accountId) reasons.push('account_not_pinned');
+  if (!isLuxifyAccountAllowed(accountId, env)) reasons.push('account_not_pinned');
   try {
     for (const resolution of configuredLuxifyResolutions(env)) configuredLuxifyCredits(resolution, env);
   } catch {
@@ -173,8 +174,7 @@ function enabledRuntimeFlag(env, name) {
 }
 
 async function retainedProviderQualified(accountId, env, { loadRetainedMarker, resolveRetainedBinding, assertRetainedBinding }) {
-  if (env.VERCEL_PROJECT_ID !== LUXIFY_APPLICATION_PROJECT_ID
-    || !accountId || String(env[LUXIFY_ACCOUNT_PIN_ENV] || '').trim() !== accountId) return false;
+  if (env.VERCEL_PROJECT_ID !== LUXIFY_APPLICATION_PROJECT_ID || !isLuxifyAccountAllowed(accountId, env)) return false;
   try {
     if (!await loadRetainedMarker()) return false;
     const binding = await assertRetainedBinding(await resolveRetainedBinding({ accountId }));
