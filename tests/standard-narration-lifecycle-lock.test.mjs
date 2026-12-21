@@ -5,6 +5,7 @@ import { createStandardNarrationRepository } from '../db/standard-narration-repo
 import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
+const adminRetryKey = '11111111-1111-8111-8111-111111111111';
 const accountId = 'lock-test-owner';
 const dialect = new PgDialect();
 
@@ -43,7 +44,7 @@ for (const action of ['grantConsent', 'revokeConsent', 'reserveRender']) {
       : action === 'revokeConsent'
         ? () => repository.revokeConsent(accountId, accountId, { consentId: id })
         : () => repository.reserveRender({
-          jobId: id, accountId, idempotencyKey: id, correlationId: id, title: 'Lock ordering', format: 'vertical',
+          jobId: id, accountId, idempotencyKey: adminRetryKey, correlationId: id, title: 'Lock ordering', format: 'vertical',
           input: {
             contractVersion: STANDARD_CONTRACT_VERSION, initiatingUser: accountId,
             quoteId: id, narrationConsentId: id, projectId: id, identityId: id,
