@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { CREDIT_PACKAGES } from '../../lib/video-os-credit-packages.js';
 import { createServer } from '../../server/index.js';
 
 async function withRouteAdapter(run) {
@@ -102,12 +103,7 @@ test('pricing is discoverable from Welcome and displays credit packs with checko
     await page.getByRole('link', { name: 'Compare credit packs' }).click();
     await expect(page).toHaveURL(`${baseUrl}/pricing`);
     await expect(page.getByRole('heading', { name: 'Video OS credit packs' })).toBeVisible();
-    const listedPacks = [
-      { packageId: 'credits_500', name: 'Starter', credits: 500, amountCents: 3000 },
-      { packageId: 'credits_1000', name: 'Growth', credits: 1000, amountCents: 4800 },
-      { packageId: 'credits_2000', name: 'Studio', credits: 2000, amountCents: 9000 },
-    ];
-    for (const pack of listedPacks) {
+    for (const pack of CREDIT_PACKAGES) {
       const card = page.locator(`[data-package-id="${pack.packageId}"]`);
       await expect(card.getByRole('heading', { name: pack.name, exact: true })).toBeVisible();
       await expect(card.locator('.pricing-amount')).toHaveText(`$${pack.amountCents / 100}`);

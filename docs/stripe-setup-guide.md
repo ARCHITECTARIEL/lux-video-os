@@ -7,29 +7,29 @@ Platform: LUX Video OS (`https://lux-video-os.vercel.app`)
 
 ## 1. Credit Pricing Model & Packages
 
-LUX Video OS bills on a **$0.06 per credit** basis with tiered discount packages:
+LUX Video OS offers the approved one-time credit packages on the Pricing page.
 
-| Package | Credits | Price (USD) | Effective Rate | Estimated Videos |
-|---|---|---|---|---|
-| **Starter** | 500 | $30.00 | $0.060/credit | ~5 Standard / Premium |
-| **Growth** | 1,000 | $48.00 | $0.048/credit | ~11 Standard / Premium |
-| **Studio** | 2,000 | $96.00 | $0.048/credit | ~22 Standard / Premium |
+| Package | Credits | Price (USD) | Effective rate |
+|---|---|---|---|
+| **Starter** | 500 | $30.00 | $0.060/credit |
+| **Growth** | 1,000 | $48.00 | $0.048/credit |
+| **Studio** | 2,000 | $90.00 | $0.045/credit |
 
 ---
 
 ## 2. Automated Product & Price Provisioning
 
-You can generate all products and prices in one step using the helper script:
+Verify the catalog in Stripe test mode before enabling checkout.
 
 ```powershell
-# Set your Stripe Secret Key (sk_live_... or sk_test_...)
-$env:STRIPE_SECRET_KEY = "sk_live_..."
+# Load the Stripe test key into the shell.
+$env:STRIPE_SECRET_KEY = "sk_test_..."
 
 # Run the provisioning script
 node tools/setup-stripe-products.mjs
 ```
 
-The script will idempotently create the products, associate one-time prices, and output the exact environment variables needed.
+The script reuses matching products and prices and outputs the Price IDs for the authenticated Stripe account. Use the IDs with a webhook from the same Stripe mode. Checkout checks each Price against the approved package amount, currency, payment type and mode before creating a session.
 
 ---
 
@@ -59,7 +59,7 @@ Add these variables to **Vercel Production** (`vercel env add` or via Vercel Pro
 | `STRIPE_EXPECT_LIVEMODE` | `true` | `true` for Live mode, `false` for Test mode |
 | `STRIPE_PRICE_ID_500` | `price_...` | 500 Credits ($30) Price ID |
 | `STRIPE_PRICE_ID_1000` | `price_...` | 1,000 Credits ($48) Price ID |
-| `STRIPE_PRICE_ID_2000` | `price_...` | 2,000 Credits ($96) Price ID |
+| `STRIPE_PRICE_ID_2000` | `price_...` | 2,000 Credits ($90) Price ID |
 | `VIDEO_OS_BILLING_ENABLED` | `true` | Enables customer-facing Checkout and webhooks |
 
 ---

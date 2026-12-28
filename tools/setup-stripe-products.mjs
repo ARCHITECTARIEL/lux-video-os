@@ -1,31 +1,5 @@
 import Stripe from 'stripe';
-
-const PACKAGES = [
-  {
-    packageId: 'credits_500',
-    credits: 500,
-    name: 'LUX Video OS - Starter Pack (500 Credits)',
-    description: '500 rendering credits for LUX Video OS (up to 5 Standard or Premium AI video renders).',
-    amountCents: 3000, // $30.00
-    envVar: 'STRIPE_PRICE_ID_500',
-  },
-  {
-    packageId: 'credits_1000',
-    credits: 1000,
-    name: 'LUX Video OS - Growth Pack (1,000 Credits)',
-    description: '1,000 rendering credits for LUX Video OS (up to 11 Standard or Premium AI video renders).',
-    amountCents: 4800, // $48.00
-    envVar: 'STRIPE_PRICE_ID_1000',
-  },
-  {
-    packageId: 'credits_2000',
-    credits: 2000,
-    name: 'LUX Video OS - Studio Pack (2,000 Credits)',
-    description: '2,000 rendering credits for LUX Video OS (up to 22 Standard or Premium AI video renders).',
-    amountCents: 9600, // $96.00
-    envVar: 'STRIPE_PRICE_ID_2000',
-  },
-];
+import { CREDIT_PACKAGES, matchesCreditPackagePrice } from '../lib/video-os-credit-packages.js';
 
 async function main() {
   const apiKey = String(process.env.STRIPE_SECRET_KEY || '').trim();
@@ -49,8 +23,10 @@ async function main() {
 
   const priceResults = {};
 
-  for (const pack of PACKAGES) {
-    console.log(`\n[stripe-setup] Processing ${pack.name}...`);
+  for (const pack of CREDIT_PACKAGES) {
+    const credits = pack.credits.toLocaleString('en-US');
+    const name = `LUX Video OS - ${pack.name} Pack (${credits} Credits)`;
+    console.log(`\n[stripe-setup] Processing ${name}...`);
 
     // 1. Search for existing product with matching metadata
     const products = await stripe.products.search({
@@ -58,15 +34,15 @@ async function main() {
     }).catch(async () => {
       // Fallback to list search if search index is not yet populated
       const list = await stripe.products.list({ limit: 50, active: true });
-      return { data: list.data.filter((p) => p.metadata?.packageId === pack.packageId || p.name === pack.name) };
+      return { data: list.data.filter((p) => p.metadata?.packageId === pack.packageId || p.name === name) };
     });
 
     let product = products.data?.[0];
     if (!product) {
       console.log(`  Creating new product for ${pack.packageId}...`);
       product = await stripe.products.create({
-        name: pack.name,
-        description: pack.description,
+        name,
+        description: `${credits} LUX credits for Video OS. Studio shows the credit price for each render.`,
         metadata: {
           packageId: pack.packageId,
           credits: String(pack.credits),
@@ -85,9 +61,7 @@ async function main() {
       currency: 'usd',
     });
 
-    let price = existingPrices.data.find(
-      (p) => p.unit_amount === pack.amountCents && p.type === 'one_time'
-    );
+    let price = existingPrices.data.find(p => matchesCreditPackagePrice(p, pack));
 
     if (!price) {
       console.log(`  Creating one-time Price of $${(pack.amountCents / 100).toFixed(2)} USD...`);
@@ -105,14 +79,13 @@ async function main() {
       console.log(`  Found existing Price ID: ${price.id}`);
     }
 
-    priceResults[pack.envVar] = price.id;
+    priceResults[`STRIPE_PRICE_ID_${pack.credits}`] = price.id;
   }
 
   console.log('\n================================================================');
   console.log('                 STRIPE CONFIGURATION SUMMARY                    ');
   console.log('================================================================');
-  console.log('Copy and paste these environment variables into your Vercel Production');
-  console.log('and Local environment settings:');
+  console.log(`Use these settings for the ${isLive ? 'approved live deployment' : 'Stripe test environment'}:`);
   console.log('----------------------------------------------------------------');
   console.log(`STRIPE_PRICE_ID_500=${priceResults.STRIPE_PRICE_ID_500}`);
   console.log(`STRIPE_PRICE_ID_1000=${priceResults.STRIPE_PRICE_ID_1000}`);
