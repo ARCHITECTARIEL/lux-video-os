@@ -32,9 +32,16 @@ const db = {
     const run = queue.then(async () => { const previous = structuredClone(state); try { return await fn(db); } catch (error) { state = previous; throw error; } });
     queue = run.catch(() => {}); return run;
   },
-  select() {
+  select(projection) {
     let table; let params = [];
-    return { from(value) { table = value; return this; }, where(condition) { params = new PgDialect().sqlToQuery(condition).params; return this; }, for() { return this; }, limit() { return this; }, then(resolve, reject) {
+    return { from(value) { table = value; return this; }, innerJoin(value) { assert.equal(value, schema.videoJobs); return this; }, where(condition) { params = new PgDialect().sqlToQuery(condition).params; return this; }, for() { return this; }, limit() { return this; }, then(resolve, reject) {
+      if (table === schema.mediaAssets && projection?.asset) {
+        const [accountId, jobId, pathname, kind, status] = params;
+        const rows = state.job.accountId === accountId && state.job.id === jobId && state.job.status === status && !state.job.videoDeletedAt
+          ? state.media.filter(asset => asset.accountId === accountId && asset.jobId === jobId && asset.privatePathname === pathname && asset.kind === kind).map(asset => ({ asset }))
+          : [];
+        return Promise.resolve(rows).then(resolve, reject);
+      }
       return Promise.resolve(table === schema.videoJobs ? [state.job] : table === schema.creditAccounts ? [state.account] : table === schema.creditTransactions ? state.transactions : table === schema.mediaAssets ? (params.includes('audio-source') ? [state.sourceAudio].filter(Boolean) : state.media) : []).then(resolve, reject);
     } };
   },
@@ -44,8 +51,9 @@ const db = {
   } }; } }; },
   insert(table) { return { values(value) {
     const target = table === schema.creditTransactions ? state.transactions : table === schema.mediaAssets ? state.media : state.events;
-    const insert = () => { if (table !== schema.mediaAssets || !target.length) target.push(value); };
-    return { onConflictDoNothing: async () => insert(), onConflictDoUpdate: async () => insert(), returning: async () => { insert(); return [value]; }, then(resolve) { insert(); return Promise.resolve().then(resolve); } };
+    const row = table === schema.mediaAssets ? { id: 'fixture-final-asset', quarantinedAt: null, ...value } : value;
+    const insert = () => { if (table !== schema.mediaAssets || !target.length) target.push(row); };
+    return { onConflictDoNothing: async () => insert(), onConflictDoUpdate: async () => insert(), returning: async () => { insert(); return [row]; }, then(resolve) { insert(); return Promise.resolve().then(resolve); } };
   } }; },
 };
 mock.module('../../db/client.js', { namedExports: { database: () => db } });
