@@ -6,15 +6,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { HEYGEN_ACTIVE_STATUSES } from '../lib/heygen-provider-safety.js';
 
+import { raceTestSkip, validateRaceDatabase, verifyDisposableDatabaseIdentity } from './helpers/disposable-postgres-test-target.mjs';
+
 const raceUrl = process.env.VIDEO_OS_PG_RACE_TEST_URL;
 const childMode = process.argv.includes('--pg-race-child');
-function assertDisposableRaceTarget() {
-  assert.equal(process.env.VIDEO_OS_PG_RACE_TEST_OPT_IN, 'i-understand-this-drops-the-schema', 'destructive race test requires explicit opt-in');
-  const parsed = new URL(raceUrl);
-  assert.ok(['postgres:', 'postgresql:'].includes(parsed.protocol), 'race URL must use Postgres');
-  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname), 'race URL must target loopback');
-  assert.match(decodeURIComponent(parsed.pathname.slice(1)), /^(?:race|throwaway|vos_race)[a-z0-9_]*$/, 'race URL must name a disposable database');
-}
+
 const expectedScenarios = {
   a: { trials: 3, limit: 8, perAccount: 2, admitted: 8 },
   b: { trials: 1, limit: 8, perAccount: 2, admitted: 8 },
@@ -31,13 +27,8 @@ function conciseDatabaseError(error) {
 }
 
 async function runRaceChild() {
-  assertDisposableRaceTarget();
-  const parsed = new URL(raceUrl);
-  assert.ok(['postgres:', 'postgresql:'].includes(parsed.protocol), 'race URL must use Postgres');
-  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname), 'race URL must target loopback');
-  const proxy = process.env.VIDEO_OS_PG_RACE_TEST_WSPROXY;
-  assert.match(proxy || '', /^(?:localhost|127\.0\.0\.1):(?:[1-9]\d{0,4})$/, 'wsproxy must be a loopback host:port');
-  assert.ok(Number(proxy.split(':')[1]) <= 65535, 'wsproxy port must be valid');
+  const target = validateRaceDatabase();
+  const { proxy } = target;
   for (const key of Object.keys(process.env)) {
     if (/^(?:HEYGEN_|VIDEO_OS_HEYGEN_|VIDEO_OS_PROVIDER_|RUNPOD_|VIDEO_OS_RUNPOD_)/.test(key)) delete process.env[key];
   }
@@ -69,6 +60,7 @@ async function runRaceChild() {
   const admin = new Pool({ connectionString: raceUrl, max: 2, connectionTimeoutMillis: 15_000, query_timeout: 30_000 });
   admin.on('error', () => {});
   try {
+    await verifyDisposableDatabaseIdentity(admin, target);
     await admin.query('DROP SCHEMA IF EXISTS public CASCADE');
     await admin.query('DROP SCHEMA IF EXISTS drizzle CASCADE');
     await admin.query('CREATE SCHEMA public');
@@ -301,14 +293,8 @@ if (childMode) {
     process.exitCode = 1;
   }
 } else {
-  test('HeyGen admission is atomic on isolated local Postgres', { skip: !raceUrl, timeout: 300_000 }, () => {
-    assertDisposableRaceTarget();
-    const parsed = new URL(raceUrl);
-    assert.ok(['postgres:', 'postgresql:'].includes(parsed.protocol), 'race URL must use Postgres');
-    assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname), 'race URL must target loopback');
-    const proxy = process.env.VIDEO_OS_PG_RACE_TEST_WSPROXY;
-    assert.match(proxy || '', /^(?:localhost|127\.0\.0\.1):(?:[1-9]\d{0,4})$/, 'wsproxy must be a loopback host:port');
-    assert.ok(Number(proxy.split(':')[1]) <= 65535, 'wsproxy port must be valid');
+  test('HeyGen admission is atomic on isolated local Postgres', { skip: raceTestSkip(), timeout: 300_000 }, () => {
+    validateRaceDatabase();
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;

@@ -17,7 +17,8 @@ import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import authHandler from '../api/video-os-lite/auth.js';
 import { accountIdForEmail, normalizeEmail } from '../lib/video-os-account.js';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { consumeRateLimit, ensureAccount } from '../db/repositories.js';
 import { rateLimits, users } from '../db/schema.js';
 
@@ -69,16 +70,11 @@ test('the auth-request handler checks the magic-link rate limit before saving a 
   assert.match(routeBlock, /if \(!allowed\) return send\(res, 429, \{ ok: false, code: 'rate_limited'/);
 });
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'a flood of sign-in link requests is cut off with 429 and never reaches the email provider',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.RESEND_API_KEY = 'test-key-never-sent';
     process.env.AUTH_FROM_EMAIL = 'test-from@example.invalid';
@@ -118,7 +114,7 @@ test(
 
 test(
   'the limit is scoped per email address, not global',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.RESEND_API_KEY = 'test-key-never-sent';
     process.env.AUTH_FROM_EMAIL = 'test-from@example.invalid';

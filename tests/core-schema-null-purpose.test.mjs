@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { assertLocalDockerTests } from './helpers/disposable-postgres-test-target.mjs';
 
 const container = process.env.VIDEO_OS_CORE_SCHEMA_PG18_CONTAINER || '';
 const database = process.env.VIDEO_OS_CORE_SCHEMA_PG18_DATABASE || 'lux_core_schema_qualification';
@@ -14,9 +15,9 @@ const identityId = '00000000-0000-4000-8000-000000000003';
 
 function psql(sql) {
   assert.match(container, /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/);
-  assert.match(database, /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/);
+  assert.match(database, /^lux_core_schema_qualification(?:_[a-z0-9_]+)?$/);
   return spawnSync('docker', [
-    'exec', container, 'psql', '-X', '-U', 'postgres',
+    'exec', '-e', 'PGHOSTADDR=', '-e', 'PGSERVICE=', container, 'psql', '-X', '-h', '/var/run/postgresql', '-U', 'postgres',
     '-d', database, '-v', 'ON_ERROR_STOP=1', '-q', '-c', sql,
   ], { encoding: 'utf8' });
 }
@@ -76,13 +77,15 @@ test('original 0011 stays immutable while the separate proposal enforces exact h
 });
 
 // Historical 0011-only qualification: VIDEO_OS_CORE_SCHEMA_PG18_CONTAINER must point at a database with exactly
-// migrations 0000-0011 applied. It rehearses the superseded proposal file; the shipped guard is migration 0013,
+// migrations 0000-0011 applied on the named throwaway database. It rehearses the superseded proposal file; the shipped guard is migration 0013,
 // covered by tests/hosted-v3-purpose-migration.test.mjs.
 test('PostgreSQL 18 (0000-0011 database only) rehearses the superseded proposal: fresh, upgrade, rejection, and rollback paths', {
   skip: container ? false : 'VIDEO_OS_CORE_SCHEMA_PG18_CONTAINER is not set (0000-0011 database only)',
 }, async () => {
-  const scope = psql("select count(*) as journal_count from drizzle.__drizzle_migrations; select count(*) as guard_count from pg_constraint where conname = 'identity_consents_hosted_v3_purpose_ck';");
+  assertLocalDockerTests();
+  const scope = psql("select current_database() as database; select count(*) as journal_count from drizzle.__drizzle_migrations; select count(*) as guard_count from pg_constraint where conname = 'identity_consents_hosted_v3_purpose_ck';");
   assert.equal(scope.status, 0, scope.stderr || scope.stdout);
+  assert.ok(scope.stdout.split(/\r?\n/).some(line => line.trim() === database), 'The connected database must be the throwaway target.');
   assert.match(scope.stdout, /journal_count\s*\n[- ]+\n\s*12\b/, 'This historical test requires a 0000-0011 database (12 journal rows); 0013 is tested in hosted-v3-purpose-migration.test.mjs.');
   assert.match(scope.stdout, /guard_count\s*\n[- ]+\n\s*0\b/, 'The hosted v3 guard must not already exist (0000-0011 database only).');
   const proposal = await readFile('docs/hosted-v3-purpose-guard.proposed.sql', 'utf8');

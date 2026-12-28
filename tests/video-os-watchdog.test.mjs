@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import {
   claimWorkflowStart, ensureAccount, getAccountContext, getJob, listFailedOrStuckJobs, listStalledActionableJobs, listStalledAmbiguousJobs,
   listStalledSafeToReleaseJobs, reserveRender, transitionJob,
@@ -22,12 +23,7 @@ import {
 import { entitlements, users, videoJobs } from '../db/schema.js';
 import { runWatchdogSweep } from '../lib/video-os-watchdog.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 async function backdateUpdatedAt(jobId, minutesAgo) {
   await database().update(videoJobs).set({ updatedAt: new Date(Date.now() - minutesAgo * 60_000) }).where(eq(videoJobs.id, jobId));
@@ -55,7 +51,7 @@ async function makeJob(accountId, { status, providerJobId, minutesAgo }) {
 
 test(
   'watchdog: stale-job queries find the right bucket and nothing else',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-watchdog-${crypto.randomUUID()}`;
     t.after(async () => {
@@ -111,7 +107,7 @@ async function makeReservedOnlyJob(accountId, { minutesAgo, costCredits = 5 } = 
 
 test(
   'watchdog: a job stuck at exactly reserved is found by the safe-to-release query, not the ambiguous one',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-watchdog-reserved-${crypto.randomUUID()}`;
     t.after(async () => {
@@ -135,7 +131,7 @@ test(
 
 test(
   'watchdog: a stale reserved-only job is auto-released with credits returned, while a genuinely ambiguous job in the same sweep is left untouched',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-watchdog-release-${crypto.randomUUID()}`;
     t.after(async () => {
@@ -170,7 +166,7 @@ test(
 
 test(
   'watchdog: ambiguous jobs are alerted on, never touched',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-watchdog-ambiguous-${crypto.randomUUID()}`;
     t.after(async () => {

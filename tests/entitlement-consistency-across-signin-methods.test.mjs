@@ -20,26 +20,15 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { entitlements, users } from '../db/schema.js';
 import authHandler from '../api/video-os-lite/auth.js';
 import { ensureAccount, getAccountContext, listAdminTesters } from '../db/repositories.js';
 import { isTesterAccountId } from '../lib/video-os-security.js';
 import { accountIdForEmail, saveMagicToken } from '../lib/video-os-account.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
-
-let blobAvailable = dbAvailable;
-try {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('no blob token');
-} catch {
-  blobAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 const ORIGIN = 'https://video-os-entitlement-consistency-test.invalid';
 const originalEnvironment = {
@@ -118,7 +107,7 @@ function setupCommonEnv() {
 
 test(
   'magic-link sign-in grants liveRendering+standardRendering to an account on the ID allowlist (previously granted neither)',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     const email = `magic-allowlisted-${crypto.randomUUID()}@example.com`;
@@ -136,7 +125,7 @@ test(
 
 test(
   'magic-link sign-in grants standardRendering only (never liveRendering) for an email-domain match',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     process.env.VIDEO_OS_RENDER_ACCOUNT_ID = 'some-other-account-not-in-this-test';
@@ -154,7 +143,7 @@ test(
 
 test(
   'magic-link sign-in grants nothing extra for an account eligible by neither mechanism (no over-grant regression)',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     process.env.VIDEO_OS_RENDER_ACCOUNT_ID = 'some-other-account-not-in-this-test';
@@ -173,7 +162,7 @@ test(
 
 test(
   'switching sign-in methods no longer loses contained-rendering entitlements for the same eligible account',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     const email = `switch-methods-${crypto.randomUUID()}@example.com`;
@@ -210,7 +199,7 @@ test(
 // a real stale row, not just by reading the transaction code.
 test(
   'a stale liveRendering grant from before this fix is correctly disabled on the account\'s next sign-in -- the fix corrects PAST over-grants, not just future ones',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     process.env.VIDEO_OS_RENDER_ACCOUNT_ID = 'some-other-account-not-in-this-test';
@@ -254,7 +243,7 @@ test(
 // sign-in rather than an explicit admin action.
 test(
   'a pure domain-matched magic-link sign-in never registers the account into the global tester bypass set -- and a SECOND sign-in still grants Standard only, not liveRendering',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     setupCommonEnv();
     process.env.VIDEO_OS_STANDARD_RENDER_EMAIL_DOMAINS = 'trusted-test-domain.example';

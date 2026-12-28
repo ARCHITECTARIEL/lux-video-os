@@ -10,18 +10,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { users } from '../db/schema.js';
 import authHandler from '../api/video-os-lite/auth.js';
 import { getAccountContext } from '../db/repositories.js';
 import { accountIdForEmail } from '../lib/video-os-account.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 const ORIGIN = 'https://video-os-workspace-test.invalid';
 const originalEnvironment = {
@@ -59,7 +55,7 @@ test.afterEach(() => {
 
 test(
   'workspace password login grants standardRendering alongside liveRendering, so Standard-tier requests are reachable',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const email = `workspace-entitlement-test-${crypto.randomUUID()}@example.invalid`;
     process.env.VIDEO_OS_WORKSPACE_USERNAME = 'workspace-test-user';

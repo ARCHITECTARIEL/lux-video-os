@@ -2,23 +2,17 @@
 // actual request/response wire contract (auth cookie, origin/content-type
 // checks, JSON body shape, status codes) on top of the repository logic
 // tests/standard-narration-repository.test.mjs already proves. Skips cleanly
-// without DATABASE_URL/BLOB_READ_WRITE_TOKEN, same as that file.
+// outside the guarded disposable database and Blob runner.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
-import { assertDatabaseConfigured } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { makeSession } from '../lib/video-os-account.js';
 import standardHandler from '../routes/video-os-lite/standard.js';
 import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
 import { activateStandardNarrationEnv, createStandardAccountFixture } from './helpers/standard-fixtures.mjs';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('no blob token');
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 const ORIGIN = 'https://video-os-http-test.invalid';
 
@@ -49,7 +43,7 @@ function response() {
 
 test(
   'Standard route HTTP contract: auth, readiness, consent, quote, revoke',
-  { skip: !dbAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     activateStandardNarrationEnv();
     process.env.VIDEO_OS_PUBLIC_ORIGIN = ORIGIN;

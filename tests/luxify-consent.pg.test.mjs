@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+import { raceTestSkip, validateRaceDatabase, verifyDisposableDatabaseIdentity } from './helpers/disposable-postgres-test-target.mjs';
+
 const raceUrl = process.env.VIDEO_OS_PG_RACE_TEST_URL;
-const skip = !raceUrl && 'VIDEO_OS_PG_RACE_TEST_URL is unset';
+const skip = raceTestSkip();
 const opts = { skip, timeout: 120_000 };
 
 const hex = s => createHash('sha256').update(s).digest('hex');
@@ -31,12 +33,8 @@ const openCount = async id => Number((await q('select count(*) from luxify_cinem
 const grant = (accountId, identityId, key = randomUUID(), extra = {}) => repo.grantConsent({ accountId, identityId, idempotencyKey: key, cinematicGenerationAuthorization: true, providerProcessingAuthorization: true, noticeSha256: NOTICE, challengeSha256: hex(randomUUID()), ...extra });
 
 async function connect() {
-  const parsed = new URL(raceUrl);
-  assert.ok(['postgres:', 'postgresql:'].includes(parsed.protocol));
-  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname), 'race target must be loopback');
-  assert.match(decodeURIComponent(parsed.pathname.slice(1)), /^(?:race|throwaway|vos_race)[a-z0-9_]*$/, 'race target must be disposable');
-  const proxy = process.env.VIDEO_OS_PG_RACE_TEST_WSPROXY;
-  assert.match(proxy || '', /^(?:localhost|127\.0\.0\.1):(?:[1-9]\d{0,4})$/, 'local WebSocket proxy required');
+  const target = validateRaceDatabase();
+  const { proxy } = target;
   const { Pool, neonConfig } = await import('@neondatabase/serverless');
   const { drizzle } = await import('drizzle-orm/neon-serverless');
   const ws = (await import('ws')).default;
@@ -47,6 +45,7 @@ async function connect() {
   neonConfig.pipelineConnect = false;
   pool = new Pool({ connectionString: raceUrl, max: 20, connectionTimeoutMillis: 15_000, query_timeout: 30_000 });
   pool.on('error', () => {});
+  await verifyDisposableDatabaseIdentity(pool, target);
   const schema = await import('../db/schema.js');
   db = drizzle({ client: pool, schema });
   mod = await import('../db/luxify-consent-repository.js');

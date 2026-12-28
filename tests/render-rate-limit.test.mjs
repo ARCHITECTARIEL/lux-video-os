@@ -14,7 +14,8 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { assertRenderRateLimit, renderHourlyLimit } from '../api/video-os-lite/render-v2.js';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { ensureAccount } from '../db/repositories.js';
 import { rateLimits, users } from '../db/schema.js';
 
@@ -84,16 +85,11 @@ test('the handler rate limits authenticated requests before reading the body, th
   assert.ok(handlerBlock.indexOf('await requirePersistedRenderAuthorization') > handlerBlock.indexOf('narrationRequest = isNarrationRequest(body)'), 'tier permission follows tier selection');
 });
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'assertRenderRateLimit is wired to the real, atomic consumeRateLimit -- a flood of render requests actually gets cut off',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-render-rate-${crypto.randomUUID()}`;
     const key = `render:hourly:${accountId}`;

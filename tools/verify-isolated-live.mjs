@@ -9,34 +9,31 @@ import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';
 import { list, del } from '@vercel/blob';
 import { putPrivateBlob, getPrivateBlob, deletePrivateBlob, PRIVATE_BLOB_CLASSIFICATIONS } from '../lib/video-os-private-blob.js';
-import { migrationPlan, assertMigrationRows, readSchemaCatalogue, schemaDigest, validateTarget } from './check-migrations.mjs';
+import { migrationPlan, assertMigrationRows, readSchemaCatalogue, schemaDigest } from './check-migrations.mjs';
 import { isolatedLiveTableNames, assertKnownIsolatedLiveTables } from './isolated-live-tables.mjs';
+import { validateIsolatedLiveTestTarget, assertIsolatedLiveDatabaseIdentity, assertIsolatedLiveBlobScope } from '../tests/helpers/isolated-live-test-target.mjs';
 
 const mode = process.argv[2] || 'preflight';
 assert.notEqual(mode, 'upgrade', 'Upgrade mode requires a reviewed prefix schema lock and is disabled for this migration tip.');
 const reportPath = process.env.VIDEO_OS_LIVE_REPORT;
 assert.ok(reportPath, 'An explicit report path is required.');
-const url = new URL(process.env.DATABASE_URL || '');
-const reviewedTarget = JSON.parse(await readFile(new URL('../config/database-target.verification.json', import.meta.url), 'utf8'));
-validateTarget(process.env.DATABASE_URL, reviewedTarget, 'verification');
-if (process.env.DATABASE_URL_UNPOOLED) validateTarget(process.env.DATABASE_URL_UNPOOLED, reviewedTarget, 'verification');
-assert.equal(url.hostname, process.env.VIDEO_OS_EXPECTED_DB_HOST);
-assert.equal(url.pathname.slice(1), process.env.VIDEO_OS_EXPECTED_DB_NAME);
-assert.match(url.pathname, /^\/mvp_verification_\d{8}$/);
-assert.equal(url.hostname, 'ep-lingering-fire-aitvfm3y-pooler.c-4.us-east-1.aws.neon.tech');
-assert.equal(process.env.VIDEO_OS_EXPECTED_BLOB_STORE, '8uyr0JDWkUyha8sy');
-assert.ok((process.env.BLOB_READ_WRITE_TOKEN || '').toLowerCase().startsWith('vercel_blob_rw_8uyr0jdwkuyha8sy_'));
-assert.equal(process.env.STORAGE_DRIVER, 'blob');
+const target = validateIsolatedLiveTestTarget();
+const url = new URL(process.env.DATABASE_URL);
 for (const name of ['HEYGEN_API_KEY', 'HEYGEN_TOKEN', 'RUNPOD_API_KEY', 'STRIPE_SECRET_KEY', 'RESEND_API_KEY', 'AI_GATEWAY_API_KEY', 'OPENAI_API_KEY']) delete process.env[name];
 process.env.VIDEO_OS_STANDARD_PROVIDER = 'simulation';
 process.env.VIDEO_OS_SESSION_SECRET = 'isolated-verification-session-not-production';
 neonConfig.webSocketConstructor = ws;
 const pool = new Pool({ connectionString: url.href, max: 2, connectionTimeoutMillis: 15000, query_timeout: 30000 });
-const report = { at: new Date().toISOString(), mode, database: { host: url.hostname, name: url.pathname.slice(1), branch: 'br-wandering-violet-ai1egt3g' }, blobStore: 'store_8uyr0JDWkUyha8sy' };
+const report = { at: new Date().toISOString(), mode, database: { host: target.endpoint, name: target.database, branch: target.branch }, blobStore: `store_${target.blobStore}` };
 
 async function objectList() {
   const blobs = []; let cursor;
-  do { const page = await list({ token: process.env.BLOB_READ_WRITE_TOKEN, cursor, limit: 1000 }); blobs.push(...page.blobs); cursor = page.hasMore ? page.cursor : undefined; } while (cursor);
+  do {
+    const page = await list({ token: process.env.BLOB_READ_WRITE_TOKEN, cursor, limit: 1000, abortSignal: AbortSignal.timeout(15_000) });
+    assertIsolatedLiveBlobScope(target, page);
+    blobs.push(...page.blobs);
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
   return blobs;
 }
 async function counts() {
@@ -70,7 +67,7 @@ function run(args) {
 }
 try {
   const identity = (await pool.query('select current_database() as database, current_user as role')).rows[0];
-  assert.equal(identity.database, process.env.VIDEO_OS_EXPECTED_DB_NAME);
+  assertIsolatedLiveDatabaseIdentity(target, identity);
   report.identity = identity;
   report.before = { rows: await counts(), blobs: (await objectList()).length };
   if (mode === 'migrate') {

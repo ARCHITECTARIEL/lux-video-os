@@ -5,8 +5,12 @@ import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';
 import { migrationPlan, schemaSourceHashes, verifyConnectedDatabase, validateTarget } from '../tools/check-migrations.mjs';
 
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test);
+
 test('isolated live migration gate rejects real journal/schema faults and restores the clean baseline', {
-  skip: process.env.VIDEO_OS_ISOLATED_LIVE !== '1' && 'Use the guarded isolated-live runner.', timeout: 90000,
+  skip, timeout: 90000,
 }, async () => {
   const target = JSON.parse(await readFile('config/database-target.verification.json', 'utf8'));
   const schemaLock = JSON.parse(await readFile('config/database-schema.lock.json', 'utf8'));

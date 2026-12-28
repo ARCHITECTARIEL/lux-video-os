@@ -12,10 +12,12 @@ import { providerAccountBindings, providerAccountBindingPromotions, providerVeri
 import { qualifyHeygenCredential } from '../services/heygen-account-qualification.js';
 import { validateTarget } from '../tools/check-migrations.mjs';
 
-const enabled = process.env.VIDEO_OS_ISOLATED_LIVE === '1' && process.env.VIDEO_OS_SPACE_BINDING_ISOLATED_LIVE === '1';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test, { enabled: process.env.VIDEO_OS_SPACE_BINDING_ISOLATED_LIVE === '1' });
 
 test('isolated live: pinned HeyGen space bootstrap is atomic, idempotent, fresh, and revocable', {
-  skip: !enabled && 'Requires the guarded isolated runner and explicit space-binding gate.',
+  skip,
   timeout: 120000,
 }, async () => {
   const target = JSON.parse(await readFile(new URL('../config/database-target.verification.json', import.meta.url), 'utf8'));
