@@ -9,10 +9,10 @@ const overview = {
 };
 
 const attentionJobs = [
-  { id: 'job-proof-1', accountId: 'account-proof-1', provider: 'heygen', status: 'failed', failureCategory: 'PROVIDER_SUBMIT', updatedAt: '2026-09-19T20:00:00.000Z' },
+  { id: 'job-proof-1', accountId: 'account-proof-1', provider: 'heygen', status: 'failed', retryAction: 'studio', failureCategory: 'PROVIDER_SUBMIT', updatedAt: '2026-09-19T20:00:00.000Z' },
 ];
 
-const readyJob = { id: 'job-proof-ready', accountId: 'account-proof-1', provider: 'heygen', status: 'ready', updatedAt: '2026-09-19T20:05:00.000Z', reviewedAt: null, videoDeletedAt: null };
+const readyJob = { id: 'job-proof-ready', accountId: 'account-proof-1', provider: 'heygen', status: 'ready', retryAction: 'admin', updatedAt: '2026-09-19T20:05:00.000Z', reviewedAt: null, videoDeletedAt: null };
 const recentJobs = [readyJob, { id: 'job-proof-1', accountId: 'account-proof-1', provider: 'heygen', status: 'failed', updatedAt: '2026-09-19T20:00:00.000Z', reviewedAt: null, videoDeletedAt: null }];
 
 const accounts = [
@@ -60,7 +60,11 @@ async function stubAdminApi(page, { authorized = true } = {}) {
     if (operation === 'video') return route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.from('fake-mp4-bytes') });
     if (method === 'POST' && operation === 'approve-job') return route.fulfill({ json: { ok: true, job: { ...readyJob, reviewedAt: '2026-09-19T20:10:00.000Z' } } });
     if (method === 'POST' && operation === 'delete-video') return route.fulfill({ json: { ok: true, job: { ...readyJob, videoDeletedAt: '2026-09-19T20:11:00.000Z' } } });
-    if (method === 'POST' && operation === 'retry-job') return route.fulfill({ json: { ok: true, job: { id: 'job-proof-retry', accountId: 'account-proof-1', provider: 'heygen', status: 'workflow_started', updatedAt: '2026-09-19T20:12:00.000Z', reviewedAt: null, videoDeletedAt: null } } });
+    if (method === 'POST' && operation === 'retry-job') {
+      const { jobId } = route.request().postDataJSON();
+      if (jobId === attentionJobs[0].id) return route.fulfill({ json: { ok: true, retryInStudio: true, jobId } });
+      return route.fulfill({ json: { ok: true, job: { id: 'job-proof-retry', accountId: 'account-proof-1', provider: 'heygen', status: 'workflow_started', retryAction: null, updatedAt: '2026-09-19T20:12:00.000Z', reviewedAt: null, videoDeletedAt: null } } });
+    }
     return route.fulfill({ status: 400, json: { ok: false, error: `Unknown admin operation: ${operation}` } });
   });
 }
@@ -305,5 +309,15 @@ test('retrying a job replaces the dialog with the newly created job', async ({ p
 
   await page.locator('#job-retry-button').click();
   await expect(page.locator('#job-timeline-subtitle')).toHaveText('job-proof-retry');
+});
+
+test('a current failed render shows owner retry instructions in the same admin timeline', async ({ page }) => {
+  await stubAdminApi(page);
+  await page.goto('/admin-console.html');
+  await page.locator('[data-admin-tab="attention"]').click();
+  await page.locator('#attention-table tr', { hasText: attentionJobs[0].id }).getByRole('button', { name: 'View' }).click();
+  await page.getByRole('button', { name: 'Studio retry instructions' }).click();
+  await expect(page.locator('#job-timeline-subtitle')).toHaveText(attentionJobs[0].id);
+  await expect(page.locator('#job-retry-status')).toHaveText(/My Videos.*Review retry draft.*current quote/);
 });
 

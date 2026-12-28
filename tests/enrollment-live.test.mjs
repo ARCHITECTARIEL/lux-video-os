@@ -31,8 +31,12 @@ import { SCRIPTED_PHOTO_CONTRACT_VERSION } from '../lib/scripted-photo-contract.
 import { deletePrivateBlob, getPrivateBlob, PRIVATE_BLOB_CLASSIFICATIONS } from '../lib/video-os-private-blob.js';
 import { cleanupEnrollmentStorage, extractEnrollmentIdentity, hashEnrollmentSource } from '../workflows/identity-enrollment.js';
 
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test);
+
 test('isolated live DB/Blob: private multipart phone-video enrollment extracts real audio and revocation blocks reuse', {
-  skip: process.env.VIDEO_OS_ISOLATED_LIVE !== '1' && 'Run only through the guarded isolated-live runner.',
+  skip,
   timeout: 180000,
 }, async t => {
   assert.match(new URL(process.env.DATABASE_URL).pathname, /^\/mvp_verification_\d{8}$/);

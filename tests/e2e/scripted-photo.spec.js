@@ -6,8 +6,8 @@ const WAITING_ID = '22222222-2222-4222-8222-222222222222';
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
 async function setup(page, options = {}) {
-  const calls = { saves: [], quotes: [], renders: [], recoveries: [], recoveryQueries: [] };
-  const results = [];
+  const calls = { saves: [], quotes: [], renders: [], recoveries: [], recoveryQueries: [], retryDrafts: [] };
+  const results = [...(options.results || [])];
   const identities = options.identities || [
     { id: READY_ID, displayName: 'Ready owner', overallStatus: 'READY', avatarStatus: 'READY', voiceStatus: 'READY', ready: true, archivedAt: null },
     { id: WAITING_ID, displayName: 'Still processing', overallStatus: 'PROCESSING', avatarStatus: 'READY', voiceStatus: 'PROCESSING', ready: false, archivedAt: null },
@@ -30,7 +30,14 @@ async function setup(page, options = {}) {
   }));
   await page.route('**/api/video-os-lite/identities*', route => reply(route, { ok: true, identities, providerSubmissionEnabled: false }));
   await page.route('**/api/video-os-lite/projects*', route => reply(route, { ok: true, projects: [] }));
-  await page.route('**/api/video-os-lite/results*', route => reply(route, { ok: true, results }));
+  await page.route('**/api/video-os-lite/results*', route => {
+    const retryJobId = new URL(route.request().url()).searchParams.get('retryJobId');
+    if (retryJobId) {
+      calls.retryDrafts.push(retryJobId);
+      return reply(route, { ok: true, draft: options.retryDraft });
+    }
+    return reply(route, { ok: true, results });
+  });
   await page.route('**/api/video-os-lite/copywriter*', route => reply(route, { ok: true, available: false }));
   await page.route('**/api/video-os-lite/scripted-photo*', async route => {
     const request = route.request();
@@ -93,6 +100,40 @@ async function prepareTier(page, tier, { title, script, format = 'vertical' }) {
   await page.locator(standard ? `[data-scripted-standard-identity-id="${READY_ID}"]` : `[data-premium-identity-id="${READY_ID}"]`).click();
   await page.locator(standard ? '#standard-scripted-format' : '#export-format').selectOption(format);
   await expect(page.locator(standard ? '#standard-scripted-submit' : '#generate-video')).toBeEnabled();
+}
+
+for (const tier of ['STANDARD', 'PREMIUM']) {
+  test(`My Videos reloads a failed ${tier} draft and requires a fresh confirmed quote`, async ({ page }, testInfo) => {
+    const projectId = '33333333-3333-4333-8333-333333333333';
+    const job = { id: 'job-retry-review', projectId, tier: tier.toLowerCase(), title: 'Retry fixture', status: 'failed', retryInStudio: true };
+    const retryDraft = { mode: 'scripted-photo', title: job.title, tier, script: 'This saved script is ready for review.', identityId: READY_ID, format: 'landscape' };
+    const recovery = { ...job, id: 'job-provider-timeout', title: 'Upstream render needs review', retryInStudio: false, retryRequiresRecovery: true };
+    const calls = await setup(page, { results: [job, recovery], retryDraft });
+    if (tier === 'PREMIUM') await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/#videos');
+    const recoveryCard = page.locator(`[data-job-id="${recovery.id}"]`);
+    await expect(recoveryCard).toContainText('Contact support to check the original render before retrying.');
+    await expect(recoveryCard.getByRole('button', { name: 'Review retry draft' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Review retry draft' })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('retry-card.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Review retry draft' }).click();
+    await expect(page).toHaveURL(/#create$/);
+    const standard = tier === 'STANDARD';
+    await expect(page.locator(standard ? '#standard-scripted-script' : '#script-input')).toHaveValue(retryDraft.script);
+    await expect(page.locator(standard ? '#standard-scripted-format' : '#export-format')).toHaveValue('landscape');
+    await page.screenshot({ path: testInfo.outputPath('retry-draft.png'), animations: 'disabled' });
+    expect(calls.retryDrafts).toEqual([job.id]);
+    expect(calls.saves).toHaveLength(0);
+    expect(calls.renders).toHaveLength(0);
+
+    await page.locator(standard ? '#standard-scripted-submit' : '#generate-video').click();
+    await expect(page.locator('#scripted-photo-quote-dialog')).toBeVisible();
+    expect(calls.saves[0].projectId).not.toBe(projectId);
+    expect(calls.renders).toHaveLength(0);
+    await page.locator('#scripted-photo-quote-confirm').click();
+    await expect.poll(() => calls.renders.length).toBe(1);
+    expect(calls.renders[0].idempotencyKey).toBe(calls.quotes[0].idempotencyKey);
+  });
 }
 
 test('Standard uses strict saved-project, quote and render reference payloads with server price confirmation', async ({ page }) => {

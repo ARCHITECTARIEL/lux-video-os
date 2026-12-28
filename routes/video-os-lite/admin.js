@@ -17,10 +17,12 @@ import { getP0JobAttestation, P0JobAttestationError } from '../../db/p0-job-atte
 import { handleProductionDbBindingDiagnostic } from '../../lib/production-db-binding-diagnostic.js';
 import { handleCanaryScopeDiagnostic } from '../../lib/canary-scope-diagnostic.js';
 import { reconcileStripePayments } from '../../lib/video-os-stripe-reconciliation.js';
+import { renderRetryContract, reviewRetryDraft, studioRetryAction } from '../../lib/render-retry.js';
 import { runWatchdogSweep } from '../../lib/video-os-watchdog.js';
 import { ADMIN_ACTOR_TYPES, deferAdminResponse } from '../../lib/admin-request-audit.js';
 import { standardNarrationRepository } from '../../db/standard-narration-repository.js';
 import { STANDARD_NARRATION_REASON_CODES } from '../../lib/standard-narration-contract.js';
+import { FinalDeliveryError, readAvailableFinalVideo } from '../../lib/video-os-final-delivery.js';
 
 export function adminActorType(req, env = process.env) {
   const token = String(env.VIDEO_OS_ADMIN_TOKEN || '').trim();
@@ -296,12 +298,19 @@ export async function handleP0AttestationRequest(req, res, {
   }
 }
 
+function adminJobWithRetry(job) {
+  const action = studioRetryAction(job);
+  if (action) return { ...job, retryAction: action === 'draft' ? 'studio' : action };
+  const legacyRetry = renderRetryContract(job) === 'legacy' && ['ready', 'failed', 'cancelled'].includes(job.status);
+  return { ...job, retryAction: legacyRetry ? 'admin' : null };
+}
+
 async function jobsSummary() {
   const jobs = await listRecentJobs(100);
   const failed = jobs.filter((job) => job.status === 'failed').length;
   const rendering = jobs.filter((job) => ['provider_submitted', 'provider_rendering', 'finishing'].includes(job.status)).length;
   const ready = jobs.filter((job) => job.status === 'ready').length;
-  return { summary: { total: jobs.length, rendering, ready, failed }, jobs };
+  return { summary: { total: jobs.length, rendering, ready, failed }, jobs: jobs.map(adminJobWithRetry) };
 }
 
 function jsonFailure(res, status, error) {
@@ -320,24 +329,27 @@ async function handleVideoStream(req, res, jobId) {
   if (!jobId) return jsonFailure(res, 400, 'jobId is required.');
   const job = await getJob(jobId);
   if (!job) return jsonFailure(res, 404, 'Job not found.');
-  if (job.status !== 'ready') return jsonFailure(res, 409, 'Final video is not ready.');
-  if (job.videoDeletedAt) return jsonFailure(res, 410, 'This video has been deleted.');
-  const result = await getPrivateBlob(job.output?.privatePathname);
-  if (!result?.stream) return jsonFailure(res, 410, 'Final video is unavailable.');
+  let result;
+  try {
+    result = await readAvailableFinalVideo(job);
+  } catch (error) {
+    if (error instanceof FinalDeliveryError) return jsonFailure(res, error.statusCode, error.message);
+    throw error;
+  }
   res.statusCode = 200;
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('ETag', result.blob.etag);
-  for await (const chunk of result.stream) res.write(chunk);
-  res.end();
+  if (result.etag) res.setHeader('ETag', result.etag);
+  res.setHeader('Content-Length', String(result.bytes.length));
+  res.end(result.bytes);
 }
 
 async function handleGet(req, res, operation, url) {
   if (operation === 'jobs') return send(res, 200, { ok: true, ...(await jobsSummary()) });
   if (operation === 'overview') return send(res, 200, { ok: true, overview: await getAdminOverview() });
-  if (operation === 'attention') return send(res, 200, { ok: true, jobs: await listFailedOrStuckJobs(200) });
+  if (operation === 'attention') return send(res, 200, { ok: true, jobs: (await listFailedOrStuckJobs(200)).map(adminJobWithRetry) });
   if (operation === 'testers') return send(res, 200, { ok: true, testers: await listAdminTesters() });
   if (operation === 'accounts') {
     const search = boundedQueryText(url.searchParams.get('search'), 'search', 160);
@@ -430,8 +442,14 @@ async function handleRetryJob(jobId, {
 } = {}) {
   const job = await readJob(jobId);
   if (!job) return null;
-  if (!['sadtalker', 'heygen'].includes(job.provider)) {
-    throw Object.assign(new Error('Retry is only supported for HeyGen (Premium) and Standard jobs right now.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+  const contract = renderRetryContract(job);
+  if (contract !== 'legacy') {
+    // Current render contracts require new customer review, pricing and consent checks.
+    if (reviewRetryDraft(job)) return { retryInStudio: true, jobId: job.id };
+    const message = studioRetryAction(job) === 'recovery'
+      ? 'Check the recorded provider render before starting a retry.'
+      : 'A Studio retry is unavailable for this render.';
+    throw Object.assign(new Error(message), { statusCode: 409, failureCategory: 'RECONCILIATION' });
   }
   // Each source job has one child retry. A further attempt can target that child.
   const idempotencyKey = adminRetryKey(job.id);
@@ -517,27 +535,28 @@ async function handlePost(req, res, operation, deps = {}) {
     if (!jobId) return send(res, 400, { ok: false, error: 'jobId is required.' });
     const job = await adminResolveJob(jobId, payload.note);
     if (!job) return send(res, 404, { ok: false, error: 'Job not found.' });
-    return send(res, 200, { ok: true, job });
+    return send(res, 200, { ok: true, job: adminJobWithRetry(job) });
   }
   if (operation === 'approve-job') {
     const jobId = String(payload.jobId || '').trim();
     if (!jobId) return send(res, 400, { ok: false, error: 'jobId is required.' });
     const job = await markJobReviewed(jobId);
     if (!job) return send(res, 404, { ok: false, error: 'Job not found.' });
-    return send(res, 200, { ok: true, job });
+    return send(res, 200, { ok: true, job: adminJobWithRetry(job) });
   }
   if (operation === 'delete-video') {
     const jobId = String(payload.jobId || '').trim();
     if (!jobId) return send(res, 400, { ok: false, error: 'jobId is required.' });
     const job = await (deps.handleDeleteVideo || handleDeleteVideo)(jobId);
     if (!job) return send(res, 404, { ok: false, error: 'Job not found.' });
-    return send(res, 200, { ok: true, job });
+    return send(res, 200, { ok: true, job: adminJobWithRetry(job) });
   }
   if (operation === 'retry-job') {
     const jobId = String(payload.jobId || '').trim();
     if (!jobId) return send(res, 400, { ok: false, error: 'jobId is required.' });
     const result = await handleRetryJob(jobId, deps);
     if (!result) return send(res, 404, { ok: false, error: 'Job not found.' });
+    if (result.job) result.job = adminJobWithRetry(result.job);
     return send(res, 200, { ok: true, ...result });
   }
   if (operation === 'watchdog-sweep') {

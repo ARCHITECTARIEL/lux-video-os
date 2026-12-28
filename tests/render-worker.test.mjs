@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { addUploadMediaAsset, claimWorkflowStart, createIdentityDraft, ensureAccount, getJob, listInFlightJobs, transitionJob, saveStandardProject, recordIdentityConsent } from '../db/repositories.js';
 import { entitlements, mediaAssets, users } from '../db/schema.js';
 import { standardNarrationRepository } from '../db/standard-narration-repository.js';
@@ -23,13 +24,7 @@ import { PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob, getPrivateBlob, deletePri
 import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
 import { driveJob, driveJobSafely } from '../lib/video-os-render-driver.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('no blob token');
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 function runFfmpeg(args) {
   const result = spawnSync(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -39,7 +34,7 @@ function runFfmpeg(args) {
 
 test(
   'render-worker: driveJob carries a reserved Standard job through to ready, against a real database and Blob store',
-  { skip: !dbAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.VIDEO_OS_STANDARD_NARRATION_SCHEMA_READY = 'true';
     process.env.VIDEO_OS_STANDARD_NARRATION_POLICY_APPROVED = 'true';
@@ -142,7 +137,7 @@ test(
 // No external provider was contacted, so the reservation must be released.
 test(
   'render-worker: missing private narration bytes fail a local simulation and release its reservation',
-  { skip: !dbAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.VIDEO_OS_STANDARD_NARRATION_SCHEMA_READY = 'true';
     process.env.VIDEO_OS_STANDARD_NARRATION_POLICY_APPROVED = 'true';

@@ -15,8 +15,12 @@ import { putPrivateBlob, getPrivateBlob, deletePrivateBlob, PRIVATE_BLOB_CLASSIF
 import { makeSession } from '../lib/video-os-account.js';
 import download from '../api/video-os-lite/download-v2.js';
 
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test);
+
 test('isolated live DB/Blob: atomic acceptance, immutable bytes, download ownership, and revoke-before-claim', {
-  skip: process.env.VIDEO_OS_ISOLATED_LIVE !== '1' && 'Run only through the guarded isolated-live runner.',
+  skip,
   timeout: 120000,
 }, async t => {
   assert.match(new URL(process.env.DATABASE_URL).pathname, /^\/mvp_verification_\d{8}$/);

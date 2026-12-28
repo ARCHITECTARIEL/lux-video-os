@@ -1,6 +1,6 @@
 // Live integration tests against a real (non-production) Postgres target,
 // same convention as tests/video-os-watchdog.test.mjs -- skips cleanly
-// without DATABASE_URL. Stripe itself is never called for real: every
+// outside the guarded disposable database runner. Stripe is mocked in every
 // scenario injects its own fake `stripe.checkout.sessions.list` via
 // reconcileStripePayments({ stripe }), so these tests don't need
 // STRIPE_SECRET_KEY and never touch the network for the Stripe side of the
@@ -19,17 +19,13 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { ensureAccount, issueStripeCredit } from '../db/repositories.js';
 import { stripeEvents, users } from '../db/schema.js';
 import { reconcileStripePayments } from '../lib/video-os-stripe-reconciliation.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 const originalFetch = globalThis.fetch;
 
@@ -102,7 +98,7 @@ async function makeAccount(t, label) {
 
 test(
   '(a) a paid session with a matching processed stripeEvents row and matching creditTransactions row produces zero mismatches for that session',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     t.after(restoreFetch);
     stubFetch();
@@ -132,7 +128,7 @@ test(
 
 test(
   '(b) a paid session with no matching stripeEvents/creditTransactions row is flagged as a lost webhook',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     t.after(restoreFetch);
     stubFetch();
@@ -165,7 +161,7 @@ test(
 
 test(
   '(c) a paid session whose credited amount does not match its expected package is flagged, not silently accepted',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     t.after(restoreFetch);
     stubFetch();
@@ -203,7 +199,7 @@ test(
 
 test(
   '(d) nothing is ever auto-repaired across a mixed batch: clean, lost-webhook, and wrong-amount sessions checked together leave the DB byte-for-byte identical',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     t.after(restoreFetch);
     stubFetch();

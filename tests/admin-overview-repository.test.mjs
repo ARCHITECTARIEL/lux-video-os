@@ -8,23 +8,19 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import {
   claimWorkflowStart, ensureAccount, getAdminOverview, getJobEventTimeline,
   listFailedOrStuckJobs, listRecentAccounts, markJobFailedAndRelease, recordSignIn, reserveRender,
 } from '../db/repositories.js';
 import { entitlements, users } from '../db/schema.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'admin overview, sign-in recording, and failed/stuck job visibility against a real database',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-admin-overview-${crypto.randomUUID()}`;
     t.after(async () => {

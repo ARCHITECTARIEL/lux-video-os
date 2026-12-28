@@ -1,6 +1,7 @@
 import { FEATURED_CAST } from '../lib/video-os-featured-cast.js';
 import { classifyLuxifyMarker } from '../lib/luxify-contract.js';
 import { acceptedJobOutput } from '../lib/video-os-output-acceptance.js';
+import { studioRetryAction } from '../lib/render-retry.js';
 import { renderTierForJob } from '../lib/scripted-photo-contract.js';
 
 const featuredByKey = new Map(FEATURED_CAST.map((item) => [item.key, item]));
@@ -133,6 +134,7 @@ export function jobDto(job, options = {}) {
   const privateMode = mode !== null;
   const output = job.output || {};
   const outputAccepted = acceptedJobOutput(job);
+  const retryAction = studioRetryAction(job);
   const tier = mode === 'unavailable' ? null : renderTierForJob(job, { unknownLegacy: 'null' });
   const outputAvatar = privateMode ? null : sanitizePersistedIdentity(output.avatar, 'avatar', options);
   const inputAvatar = privateMode ? null : sanitizePersistedIdentity(job.input?.avatar, 'avatar', options);
@@ -145,6 +147,8 @@ export function jobDto(job, options = {}) {
     provider: { id: job.provider, name: tier === 'standard' ? 'Standard' : 'The Render' },
     tier,
     outputAccepted,
+    ...(retryAction === 'draft' ? { retryInStudio: true } : {}),
+    ...(retryAction === 'recovery' ? { retryRequiresRecovery: true } : {}),
     title: job.title,
     format: job.format,
     projectId: job.projectId,

@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { users } from '../db/schema.js';
 import authHandler from '../api/video-os-lite/auth.js';
 import { getAccountContext } from '../db/repositories.js';
@@ -16,12 +17,7 @@ import { accountIdForEmail } from '../lib/video-os-account.js';
 import { verifySessionToken } from '../lib/video-os-account.js';
 import { isTesterAccountId } from '../lib/video-os-security.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 const ORIGIN = 'https://video-os-google-test.invalid';
 const originalFetch = globalThis.fetch;
@@ -186,7 +182,7 @@ test('google-callback rejects Google-reported errors (e.g. user cancelled consen
 
 test(
   'google-callback with a verified state exchanges the code, creates the account, and signs in',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.GOOGLE_CLIENT_ID = 'client-id';
     process.env.GOOGLE_CLIENT_SECRET = 'client-secret';
@@ -221,7 +217,7 @@ test(
 
 test(
   'google-callback grants liveRendering and standardRendering only when the resulting account is on the render allowlist',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.GOOGLE_CLIENT_ID = 'client-id';
     process.env.GOOGLE_CLIENT_SECRET = 'client-secret';
@@ -262,7 +258,7 @@ test(
 
 test(
   'google-callback grants standardRendering only (never liveRendering) via VIDEO_OS_STANDARD_RENDER_EMAIL_DOMAINS, independent of the ID allowlist',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.GOOGLE_CLIENT_ID = 'client-id';
     process.env.GOOGLE_CLIENT_SECRET = 'client-secret';
@@ -308,7 +304,7 @@ test(
 // not an explicit admin action.
 test(
   'a pure domain-matched Google sign-in never registers the account into the global tester bypass set -- and a SECOND sign-in still grants Standard only',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.GOOGLE_CLIENT_ID = 'client-id';
     process.env.GOOGLE_CLIENT_SECRET = 'client-secret';

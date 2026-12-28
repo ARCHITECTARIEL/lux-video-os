@@ -1,16 +1,17 @@
 {
-    "observedAt":  "2026-10-01T21:10:53.528Z",
+    "observedAt":  "2026-12-28T17:44:14.381Z",
     "alias":  "https://lux-video-os.vercel.app",
     "projectId":  "prj_jZYuVgIAk1cwx8MRKE5kGNxn4ItW",
-    "deploymentId":  "dpl_8wdnzsTQnbHtuia6TXU5qZbh8sMM",
-    "deploymentUrl":  "lux-video-rj7867dge-lux-3035s-projects.vercel.app",
+    "deploymentId":  "dpl_4mmDLeKoHY5tMkc8it3Hh7wuipvw",
+    "deploymentUrl":  "lux-video-8ms1eblud-lux-3035s-projects.vercel.app",
     "state":  "READY",
     "target":  "production",
-    "recordedGitSha":  "8203d1f7c6777c0eda644170c017265f76ac552f",
+    "recordedGitSha":  "c02a686b26190d85f9769c76f656d0a16aba1900",
     "sourceByteAttestation":  false,
     "previousBaseline":  {
-        "deploymentId":  "dpl_DwnBbSCn8wwQrMzBgc6o8UQGwHJE",
-        "recordedGitSha":  "c424b82c025b412778f5057a5a451dcb1daeca69",
-        "observedAt":  "2026-10-01T20:09:57.426Z"
+        "deploymentId":  "dpl_3jTwEhcHZ93iqfwFJVxEAim4c13J",
+        "deploymentUrl":  "lux-video-7akbbg804-lux-3035s-projects.vercel.app",
+        "recordedGitSha":  "3db76f5bcd72977eb134d2ea0164b9a30277eede",
+        "observedAt":  "2026-12-28T17:43:29.539Z"
     }
 }

@@ -22,11 +22,13 @@ import { createHeygenSpaceBindingRepository, withFreshHeygenSpaceBindingTransact
 import { createReconciliationPlan } from '../lib/heygen-reconciliation-contract.js';
 import { validateTarget } from '../tools/check-migrations.mjs';
 
-const LIVE = process.env.VIDEO_OS_ISOLATED_LIVE === '1' && process.env.VIDEO_OS_PROVIDER_LEDGER_ISOLATED_LIVE === '1';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test, { enabled: process.env.VIDEO_OS_PROVIDER_LEDGER_ISOLATED_LIVE === '1' });
 const digest = value => createHash('sha256').update(String(value), 'utf8').digest('hex');
 
 test('isolated live DB: real provider repository preserves source, replay, conflict, and tombstone evidence', {
-  skip: !LIVE && 'Run only through the guarded isolated-live runner.',
+  skip,
   timeout: 120000,
 }, async () => {
   const target = JSON.parse(await readFile(new URL('../config/database-target.verification.json', import.meta.url), 'utf8'));

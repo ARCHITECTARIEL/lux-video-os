@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { addUploadMediaAsset, claimWorkflowStart, createIdentityDraft, ensureAccount, getJob, recordIdentityConsent, saveStandardProject, transitionJob, finalizeReadyJob } from '../db/repositories.js';
 import { entitlements, users } from '../db/schema.js';
 import { standardNarrationRepository } from '../db/standard-narration-repository.js';
@@ -22,13 +23,7 @@ import { IDENTITY_CONSENT_POLICY_VERSION } from '../lib/video-os-identity-policy
 import { PRIVATE_BLOB_CLASSIFICATIONS, putPrivateBlob } from '../lib/video-os-private-blob.js';
 import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION } from '../lib/standard-narration-contract.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('no blob token');
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 function runFfmpeg(args) {
   const result = spawnSync(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -38,7 +33,7 @@ function runFfmpeg(args) {
 
 test(
   'Standard narration pipeline: upload -> identity -> consent -> quote -> reserve -> simulated render -> settlement, against a real database and Blob store',
-  { skip: !dbAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.VIDEO_OS_STANDARD_NARRATION_SCHEMA_READY = 'true';
     process.env.VIDEO_OS_STANDARD_NARRATION_POLICY_APPROVED = 'true';

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { migrationPlan } from '../tools/check-migrations.mjs';
+import { assertLocalDockerTests } from './helpers/disposable-postgres-test-target.mjs';
 
 const container = process.env.VIDEO_OS_MIG0013_PG18_CONTAINER || '';
-const database = 'lux_mig0013_qualification';
+const database = `lux_mig0013_qualification_${randomBytes(8).toString('hex')}`;
 const v3Policy = 'identity-provider-subject-consent-v3';
 const accountId = 'mig0013-purpose-account';
 const photoId = '00000000-0000-4000-8000-000000000011';
@@ -46,7 +48,7 @@ test('0013 adds only the hosted v3 purpose CHECK declared in db/schema.js, valid
 
 function psql(sql, db = database) {
   assert.match(container, /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/);
-  return spawnSync('docker', ['exec', '-i', container, 'psql', '-X', '-U', 'postgres', '-d', db, '-v', 'ON_ERROR_STOP=1', '-q'],
+  return spawnSync('docker', ['exec', '-i', '-e', 'PGHOSTADDR=', '-e', 'PGSERVICE=', container, 'psql', '-X', '-h', '/var/run/postgresql', '-U', 'postgres', '-d', db, '-v', 'ON_ERROR_STOP=1', '-q'],
     { input: sql, encoding: 'utf8', maxBuffer: 1 << 26 });
 }
 
@@ -68,8 +70,9 @@ function consentFixture(purposeSql, policyVersion = v3Policy) {
 test('PostgreSQL 18: after 0000-0013 a v3 consent with the wrong purpose is rejected', {
   skip: container ? false : 'VIDEO_OS_MIG0013_PG18_CONTAINER is not set',
 }, async () => {
+  assertLocalDockerTests();
   const plan = await migrationPlan();
-  assert.equal(psql(`drop database if exists ${database}; create database ${database};`, 'postgres').status, 0);
+  assert.equal(psql(`create database ${database};`, 'postgres').status, 0);
   try {
     const apply = async entries => {
       for (const entry of entries) {

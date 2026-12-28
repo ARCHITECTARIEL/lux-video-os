@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { ensureAccount, getJob, reserveRender, transitionJob } from '../db/repositories.js';
 import { entitlements, creditAccounts } from '../db/schema.js';
 import { classifyFailure, FAILURE_CATEGORIES } from '../lib/video-os-operations.js';
@@ -26,12 +27,7 @@ import { driveJobSafely } from '../lib/video-os-render-driver.js';
 import { failWorkflow as failPremiumWorkflow } from '../workflows/video-render.js';
 import { failWorkflow as failStandardWorkflow } from '../workflows/standard-render.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test('FAILURE_CATEGORIES includes every category this codebase actually throws with, including PROVIDER_SUBMIT_UNKNOWN and FINISH_REMOTION', () => {
   // Not exhaustive by design -- this locks in the two specific categories
@@ -101,7 +97,7 @@ async function reserveJobAtProviderSubmitUnknown({ provider }) {
 
 test(
   'regression: failWorkflow (Premium/HeyGen path) holds a PROVIDER_SUBMIT_UNKNOWN job untouched -- it must not mark it failed or release its reserved credits',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const { accountId, jobId, costCredits } = await reserveJobAtProviderSubmitUnknown({ provider: 'heygen' });
     const error = Object.assign(new Error('Provider submission outcome is uncertain; automatic resubmission is blocked to prevent duplicate charges.'), { failureCategory: 'PROVIDER_SUBMIT_UNKNOWN' });
@@ -117,7 +113,7 @@ test(
 
 test(
   'regression: failWorkflow (Standard/sadtalker path) holds a PROVIDER_SUBMIT_UNKNOWN job untouched -- same guard, same bug surface, tested independently',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const { accountId, jobId, costCredits } = await reserveJobAtProviderSubmitUnknown({ provider: 'sadtalker' });
     const error = Object.assign(new Error('Standard render outcome is uncertain; automatic resubmission is blocked to prevent duplicate charges.'), { failureCategory: 'PROVIDER_SUBMIT_UNKNOWN' });
@@ -133,7 +129,7 @@ test(
 
 test(
   'a genuinely INTERNAL failure at the same provider_submit_unknown-adjacent stage is still failed-and-released normally -- the fix does not make failWorkflow over-hold',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const accountId = `acct_psu_internal_${crypto.randomUUID()}`;
     const jobId = crypto.randomUUID();
@@ -155,7 +151,7 @@ test(
 
 test(
   'crash-recovery re-drive: a Standard-simulation job left sitting at provider_submitted (worker crashed after that transition, before finishing) is safely failed-and-released on the next drive, not left stuck or double-processed',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     // workflows/standard-render.js's resolveAndRenderSimulation always
     // restarts its whole submit->render->finish sequence from the top

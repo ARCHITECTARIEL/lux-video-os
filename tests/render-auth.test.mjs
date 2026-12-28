@@ -2,15 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import renderHandler, { authorizedIdentityInput } from '../api/video-os-lite/render-v2.js';
-import { assertDatabaseConfigured } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { makeSession } from '../lib/video-os-account.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 
 function request(body, headers = {}) {
@@ -90,7 +85,7 @@ test('identity render fails closed for project mismatch, incomplete, or archived
 // designated tester email must not be rejected with the entitlement 403.
 test(
   'an exact tester session without persisted permission cannot render',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const originalSecret = process.env.VIDEO_OS_SESSION_SECRET;
     const originalWorkflow = process.env.VIDEO_OS_DURABLE_WORKFLOW_ENABLED;

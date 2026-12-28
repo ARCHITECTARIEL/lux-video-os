@@ -2,21 +2,19 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { assertDisposableDatabaseIdentity, validateRoleGuardDatabase } from './helpers/disposable-postgres-test-target.mjs';
 
 const url = process.env.VIDEO_OS_ROLE_GUARD_PG_URL;
 const enabled = process.env.VIDEO_OS_ROLE_GUARD_PG_OPT_IN === 'i-understand-this-uses-a-throwaway-db' && Boolean(url);
 
-function assertThrowawayTarget() {
-  assert.equal(process.env.VIDEO_OS_ROLE_GUARD_PG_OPT_IN, 'i-understand-this-uses-a-throwaway-db');
-  const parsed = new URL(url);
-  assert.ok(['postgres:', 'postgresql:'].includes(parsed.protocol));
-  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname), 'loopback only');
-  assert.match(decodeURIComponent(parsed.pathname.slice(1)), /^(?:throwaway|vos_role_guard)[a-z0-9_]*$/, 'throwaway DB name required');
-}
-
 function psql(script) {
-  const result = spawnSync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '-d', url, '-f', '-'], {
-    input: script, encoding: 'utf8', env: { ...process.env }, maxBuffer: 1 << 20,
+  const env = { ...process.env };
+  delete env.PGHOSTADDR;
+  delete env.PGSERVICE;
+  delete env.PGSERVICEFILE;
+  delete env.PGOPTIONS;
+  const result = spawnSync('psql', ['-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1', '-d', url, '-f', '-'], {
+    input: script, encoding: 'utf8', env, maxBuffer: 1 << 20,
   });
   if (result.error) throw result.error;
   return { status: result.status, output: `${result.stdout}\n${result.stderr}` };
@@ -25,7 +23,10 @@ function psql(script) {
 test('0014 role CHECK, trigger, privilege setting, and legacy precheck on loopback throwaway PG', {
   skip: enabled ? false : 'explicit opt-in and loopback throwaway URL required',
 }, async () => {
-  assertThrowawayTarget();
+  const target = validateRoleGuardDatabase();
+  const probe = psql("select json_build_object('database', current_database(), 'role', current_user);");
+  assert.equal(probe.status, 0, 'Disposable Postgres identity read failed.');
+  assertDisposableDatabaseIdentity(target, JSON.parse(probe.output.trim()));
   const migration = await readFile('drizzle/0014_pre_role_guard.sql', 'utf8');
   const sql = migration.replaceAll('--> statement-breakpoint', '');
   const setup = "BEGIN; CREATE TEMP TABLE users (id text PRIMARY KEY, role text NOT NULL DEFAULT 'customer');";

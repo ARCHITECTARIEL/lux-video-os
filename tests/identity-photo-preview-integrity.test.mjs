@@ -187,7 +187,7 @@ test('revoked, archived, or mismatched identity bindings deny photo preview whil
 });
 
 test('unrelated owned media assets retain their existing private delivery path without identity binding reads', async () => {
-  const asset = { ...ASSET, kind: 'final', jobId: 'historical-job' };
+  const asset = { ...ASSET, kind: 'standard-portrait-source', jobId: 'historical-job' };
   let bindingReads = 0;
   let privateReads = 0;
   const handler = createAssetHandler({

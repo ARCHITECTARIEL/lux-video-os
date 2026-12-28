@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { consumeGlobalCounter, consumeRateLimit, ensureAccount } from '../db/repositories.js';
 import { rateLimits, users } from '../db/schema.js';
 import defaultCopywriterHandler, { copywriterAvailability, copywriterDefaults, createCopywriterHandler } from '../routes/video-os-lite/copywriter.js';
@@ -587,16 +588,11 @@ test('flat provider metadata, rate limit error code, and sensitive request heade
   } finally { console.error = original; }
 });
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'consumeRateLimit is an atomic fixed-window counter that resets once its window expires',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-copywriter-rate-${crypto.randomUUID()}`;
     const key = `copywriter:hourly:${accountId}`;

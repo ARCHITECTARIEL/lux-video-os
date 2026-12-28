@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { ensureAccount } from '../db/repositories.js';
 import { users } from '../db/schema.js';
 import { sendRenderReadyEmail } from '../lib/video-os-notifications.js';
@@ -80,12 +81,11 @@ test('notifyRenderReady is a no-op (no fetch call) when the job was not just com
   assert.equal(called, false);
 });
 
-let dbAvailable = true;
-try { assertDatabaseConfigured(); } catch { dbAvailable = false; }
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'notifyRenderReady sends exactly one email for a freshly-completed job, against a real account',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.RESEND_API_KEY = 'resend-key-proof';
     process.env.AUTH_FROM_EMAIL = 'no-reply@video-os.example';
@@ -118,7 +118,7 @@ test(
 
 test(
   'notifyRenderReady swallows a failing email provider instead of throwing',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     process.env.RESEND_API_KEY = 'resend-key-proof';
     process.env.AUTH_FROM_EMAIL = 'no-reply@video-os.example';

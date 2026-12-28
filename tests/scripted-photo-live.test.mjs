@@ -16,8 +16,12 @@ import { failWorkflow } from '../workflows/video-render.js';
 
 const fixtureDigest = value => createHash('sha256').update(String(value), 'utf8').digest('hex');
 
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
+
+const skip = isolatedLiveTestSkip(test);
+
 test('isolated live DB: Standard entitlement reserves HeyGen with Standard binding and consent revocation wins the provider claim', {
-  skip: process.env.VIDEO_OS_ISOLATED_LIVE !== '1' && 'Run only through the guarded isolated-live runner.',
+  skip,
   timeout: 120000,
 }, async t => {
   assert.match(new URL(process.env.DATABASE_URL).pathname, /^\/mvp_verification_\d{8}$/);

@@ -1,6 +1,6 @@
 // HTTP-handler-level test for routes/video-os-lite/admin.js, same
 // request()/response() mock convention as tests/standard-route-http.test.mjs.
-// Skips cleanly without DATABASE_URL, same as the other live-DB route tests.
+// Live database and Blob cases require the disposable verification target.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
 import { finalOutputPath } from '../lib/video-os-output-acceptance.js';
 import { eq } from 'drizzle-orm';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { addUploadMediaAsset, claimWorkflowStart, createIdentityDraft, ensureAccount, finalizeReadyJob, getJob, markJobFailedAndRelease, recordIdentityConsent, reserveRender, saveStandardProject, transitionJob } from '../db/repositories.js';
 import { entitlements, users } from '../db/schema.js';
 import adminHandler from '../routes/video-os-lite/admin.js';
@@ -24,19 +25,7 @@ import { accountHash } from '../lib/video-os-security.js';
 import { IDENTITY_CONSENT_POLICY_VERSION } from '../lib/video-os-identity-policy.js';
 import { STANDARD_CONTRACT_VERSION, STANDARD_NARRATION_CREDITS, STANDARD_NARRATION_POLICY_VERSION, STANDARD_NARRATION_REASON_CODES } from '../lib/standard-narration-contract.js';
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
-
-let blobAvailable = dbAvailable;
-try {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('no blob token');
-} catch {
-  blobAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 function request({ method = 'GET', url, body, cookie, headers = {} }) {
   const bodyBuffer = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
@@ -239,7 +228,7 @@ test('admin activity, summary, and entity timeline all reject unauthenticated re
 
 test(
   'admin route accepts VIDEO_OS_ADMIN_TOKEN as a bearer token',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const original = process.env.VIDEO_OS_ADMIN_TOKEN;
     process.env.VIDEO_OS_ADMIN_TOKEN = 'proof-admin-token';
@@ -257,7 +246,7 @@ test(
 
 test(
   'admin route rejects a wrong bearer token, whether same length or a different length',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async () => {
     const original = process.env.VIDEO_OS_ADMIN_TOKEN;
     process.env.VIDEO_OS_ADMIN_TOKEN = 'proof-admin-token';
@@ -340,7 +329,7 @@ test('job-events without a jobId is a clean 400, not a crash', async () => {
 
 test(
   'a real vos_admin session cookie authorizes overview/attention/accounts/job-events against real data',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const originalSecret = process.env.VIDEO_OS_SESSION_SECRET;
     if (!originalSecret) process.env.VIDEO_OS_SESSION_SECRET = 'admin-route-http-test-secret-with-adequate-length';
@@ -689,7 +678,7 @@ test(
 
 test(
   'admin console: video preview, approve, delete-video and retry-job operate on a real ready job',
-  { skip: !blobAvailable && 'DATABASE_URL / BLOB_READ_WRITE_TOKEN not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const originalSecret = process.env.VIDEO_OS_SESSION_SECRET;
     if (!originalSecret) process.env.VIDEO_OS_SESSION_SECRET = 'admin-route-http-test-secret-with-adequate-length';
@@ -791,7 +780,7 @@ test(
 // unrelated reasons (e.g. a missing verified space binding).
 test(
   'admin console: retry-job on Standard (sadtalker) jobs',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const originalSecret = process.env.VIDEO_OS_SESSION_SECRET;
     if (!originalSecret) process.env.VIDEO_OS_SESSION_SECRET = 'admin-route-http-test-secret-with-adequate-length';

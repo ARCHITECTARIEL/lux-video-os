@@ -10,7 +10,8 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { createUploadHandler } from '../api/video-os-lite/uploads.js';
-import { assertDatabaseConfigured, database } from '../db/client.js';
+import { database } from '../db/client.js';
+import { isolatedLiveTestSkip } from './helpers/isolated-live-test-target.mjs';
 import { ensureAccount } from '../db/repositories.js';
 import { rateLimits, users } from '../db/schema.js';
 
@@ -178,16 +179,11 @@ test('uploadHourlyLimit defaults to 60 and honors VIDEO_OS_UPLOAD_HOURLY_LIMIT',
   }
 });
 
-let dbAvailable = true;
-try {
-  assertDatabaseConfigured();
-} catch {
-  dbAvailable = false;
-}
+const isolatedLiveSkip = isolatedLiveTestSkip(test);
 
 test(
   'the default export is wired to the real, atomic consumeRateLimit -- a flood of upload requests actually gets cut off',
-  { skip: !dbAvailable && 'DATABASE_URL not configured; skipping live integration test' },
+  { skip: isolatedLiveSkip },
   async (t) => {
     const accountId = `test-upload-rate-${crypto.randomUUID()}`;
     const key = `upload:hourly:${accountId}`;
