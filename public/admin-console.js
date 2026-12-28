@@ -547,9 +547,12 @@ function renderJobVideoSection(job) {
 
   approveButton.disabled = false;
   approveButton.textContent = job.reviewedAt ? `Reviewed ✓ ${formatDate(job.reviewedAt)}` : 'Approve';
-  retryButton.hidden = !['heygen', 'sadtalker'].includes(job.provider) || !['ready', 'failed', 'cancelled'].includes(job.status);
+  retryButton.hidden = !['studio', 'admin'].includes(job.retryAction);
   retryButton.disabled = false;
-  retryButton.textContent = 'Retry render';
+  retryButton.textContent = job.retryAction === 'studio' ? 'Studio retry instructions' : 'Retry render';
+  const retryStatus = $('#job-retry-status');
+  retryStatus.textContent = job.retryAction === 'recovery' ? 'Check the recorded provider render before starting a retry.' : '';
+  retryStatus.hidden = job.retryAction !== 'recovery';
 }
 
 async function openJobTimeline(job, { allowResolve = false } = {}) {
@@ -630,19 +633,34 @@ async function deleteCurrentJobVideo() {
 
 async function retryCurrentJob() {
   if (!currentTimelineJob) return;
+  const job = currentTimelineJob;
   const button = $('#job-retry-button');
+  const status = $('#job-retry-status');
+  status.hidden = true;
   button.disabled = true;
-  button.textContent = 'Starting render…';
+  button.textContent = job.retryAction === 'studio' ? 'Checking retry draft…' : 'Starting render…';
   try {
-    const data = await postJson(`${ADMIN_BASE}?operation=retry-job`, { jobId: currentTimelineJob.id });
+    const data = await postJson(`${ADMIN_BASE}?operation=retry-job`, { jobId: job.id });
+    if (currentTimelineJob?.id !== job.id) return;
+    if (data.retryInStudio) {
+      status.textContent = `Ask the account owner to open My Videos and choose Review retry draft for ${job.id}. The owner reviews the current quote and confirms the new render.`;
+      status.hidden = false;
+      return;
+    }
     invalidateJobLists();
     setStatus(data.replayed ? `Opened existing retry ${data.job.id}.` : `Retry started as new job ${data.job.id}.`);
     $('#job-timeline-dialog').close();
     await openJobTimeline(data.job, { allowResolve: false });
   } catch (error) {
-    setStatus(error.message || 'Could not start a retry render.', true);
-    button.disabled = false;
-    button.textContent = 'Retry render';
+    if (currentTimelineJob?.id === job.id) {
+      status.textContent = error.message || 'Could not start a retry render.';
+      status.hidden = false;
+    }
+  } finally {
+    if (currentTimelineJob?.id === job.id) {
+      button.disabled = false;
+      button.textContent = job.retryAction === 'studio' ? 'Studio retry instructions' : 'Retry render';
+    }
   }
 }
 

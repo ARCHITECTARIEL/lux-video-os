@@ -2573,6 +2573,63 @@ function safeProviderName(item) {
   return tier === 'standard' || providerId === 'standard' ? 'Standard' : 'Premium';
 }
 
+function unfinishedRetryTarget(job) {
+  return job && !['SUCCEEDED', 'FAILED_RETRYABLE', 'FAILED_FINAL', 'CANCELLED'].includes(presentedJobStatus(job));
+}
+
+function confirmRetryDraftReplacement(current, draft) {
+  const hasDraft = Boolean(current.title.trim() || (current.script || current.prompt || '').trim());
+  const matchesDraft = Object.entries(current).every(([key, value]) => JSON.stringify(value) === JSON.stringify(draft[key]));
+  return !hasDraft || matchesDraft || window.confirm('Replace the draft currently open in this render mode?');
+}
+
+async function openResultRetryDraft(jobId, button) {
+  const generation = state.workspaceGeneration;
+  button.disabled = true;
+  try {
+    const { draft } = await getJson('/api/video-os-lite/results?retryJobId=' + encodeURIComponent(jobId));
+    if (generation !== state.workspaceGeneration || !state.signedIn) return;
+    if (draft?.mode === 'luxify') {
+      if (state.luxify.busy || luxifyClient.publicState().uncertain || unfinishedRetryTarget(state.luxify.job)) {
+        throw new Error('Resolve the current LUXIFY request before opening another draft.');
+      }
+      if (!confirmRetryDraftReplacement(luxifyDraft(), draft)) return;
+      prepareAnotherLuxifyDraft();
+      hydrateLuxifyDraft({ draft });
+      const eligibleLooks = state.luxify.capability?.eligibleLooks;
+      if (eligibleLooks) state.luxify.lookIdentityIds = state.luxify.lookIdentityIds.filter(id => eligibleLooks.some(look => look.identityId === id));
+      luxifyIntentChanged();
+      location.hash = 'luxify';
+      navigate({ focus: false });
+      $('#luxify-video-title').focus();
+    } else if (draft?.mode === 'scripted-photo' && ['STANDARD', 'PREMIUM'].includes(draft.tier)) {
+      const { tier } = draft;
+      const target = scriptedTierState(tier);
+      if (target.busy || scriptedPhotoClient.publicState(tier).uncertain || unfinishedRetryTarget(target.job)) {
+        throw new Error('Resolve the current request in this tier before opening another draft.');
+      }
+      if (!confirmRetryDraftReplacement(scriptedDraft(tier), draft)) return;
+      stopScriptedPolling(tier);
+      target.job = null;
+      scriptedPhotoClient.resetCompletedIntent(tier);
+      hydrateScriptedDrafts({ [tier]: { draft } });
+      scriptedIntentChanged(tier);
+      setScriptedLocked(tier, false);
+      location.hash = 'create';
+      navigate({ focus: false });
+      setTier(tier.toLowerCase());
+      scriptedElements(tier).title.focus();
+    } else {
+      throw new Error('This render does not have a retry draft available.');
+    }
+    setNotice('Retry draft loaded. Review the current price and confirm when you are ready.');
+  } catch (error) {
+    if (generation === state.workspaceGeneration) setNotice(error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function resultCard(item) {
   const status = presentedJobStatus(item);
   const accepted = resultAccepted(item);
@@ -2611,7 +2668,16 @@ function resultCard(item) {
     download.download = item.filename || 'lux-video.mp4';
     actions.append(preview, download);
   }
-  if (status === 'FAILED_RETRYABLE') actions.append(node('span', 'result-meta', 'Review inputs before any new submission.'));
+  if (item.retryInStudio === true && item.id && state.signedIn && !fixtureMode) {
+    const retry = node('button', 'button secondary compact', 'Review retry draft');
+    retry.type = 'button';
+    retry.addEventListener('click', () => void openResultRetryDraft(item.id, retry));
+    actions.append(retry);
+  } else if (item.retryRequiresRecovery === true) {
+    actions.append(node('span', 'result-meta', 'Contact support to check the original render before retrying.'));
+  } else if (status === 'FAILED_RETRYABLE') {
+    actions.append(node('span', 'result-meta', 'Review inputs before any new submission.'));
+  }
   if (item.id) actions.append(reportProblemControl(item));
   body.append(actions);
   card.append(media, body);

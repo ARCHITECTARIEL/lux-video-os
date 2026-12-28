@@ -8,6 +8,7 @@ import {
 } from '../lib/luxify-contract.js';
 import { assertPersistedLuxifyJob, hasLuxifyJobMarker } from '../lib/luxify-job-binding.js';
 import { issueLuxifyQuote, safeLuxifyQuoteProof, verifyLuxifyQuote } from '../lib/luxify-quote.js';
+import { reviewRetryDraft } from '../lib/render-retry.js';
 
 const ACCOUNT = 'luxify-job-binding-owner';
 const PROJECT = '11111111-1111-4111-8111-111111111111';
@@ -90,6 +91,16 @@ function rejected(job) {
     return true;
   });
 }
+
+test('a failed LUXIFY request restores customer intent without reusing its provider or quote bindings', () => {
+  const job = { ...validJob(), status: 'failed' };
+  assert.deepEqual(reviewRetryDraft(job), {
+    mode: 'luxify', title: job.title, prompt: job.input.prompt, lookIdentityIds: [LOOK_A, LOOK_B],
+    aspectRatio: '16:9', resolution: '720p', durationSeconds: 8,
+  });
+  assert.equal(reviewRetryDraft({ ...job, failureCategory: 'PROVIDER_SUBMIT_UNKNOWN' }), null);
+  assert.equal(reviewRetryDraft({ ...job, input: { ...job.input, prompt: 'Mismatched persisted intent' } }), null);
+});
 
 test('strict LUXIFY binding returns only canonical signed intent authority', () => {
   const job = validJob();

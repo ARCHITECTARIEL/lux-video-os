@@ -19,6 +19,7 @@ async function setup(page, {
   recoverExisting = false,
   workspaceProjects = [],
   workspaceResults = [],
+  retryDraft,
   scriptedPremiumAvailable = false,
   resolutions,
 } = {}) {
@@ -39,7 +40,9 @@ async function setup(page, {
   }));
   await page.route('**/api/video-os-lite/identities*', route => reply(route, { ok: true, identities: [] }));
   await page.route('**/api/video-os-lite/projects*', route => reply(route, { ok: true, projects: workspaceProjects }));
-  await page.route('**/api/video-os-lite/results*', route => reply(route, { ok: true, results: workspaceResults }));
+  await page.route('**/api/video-os-lite/results*', route => new URL(route.request().url()).searchParams.has('retryJobId')
+    ? reply(route, { ok: true, draft: retryDraft })
+    : reply(route, { ok: true, results: workspaceResults }));
   await page.route('**/api/video-os-lite/copywriter*', route => reply(route, { ok: true, available: false }));
   await page.route('**/api/video-os-lite/scripted-photo*', route => reply(route, {
     ok: true,
@@ -137,6 +140,34 @@ async function completeDraft(page) {
   await page.locator('#luxify-prompt').fill('A founder crosses a quiet rooftop at blue hour while the camera makes a slow orbit and the city ambience rises.');
   await page.locator('[data-luxify-look-identity-id="' + LOOKS[0].identityId + '"]').click();
 }
+
+test('My Videos reopens a failed LUXIFY brief for review before any new reservation', async ({ page }) => {
+  const projectId = '55555555-5555-4555-8555-555555555555';
+  const retryDraft = {
+    mode: 'luxify', title: 'Retry LUXIFY scene', prompt: 'Return to this scene and review its current quote.',
+    lookIdentityIds: [LOOKS[1].identityId, LOOKS[0].identityId], aspectRatio: '9:16', resolution: '1080p', durationSeconds: 8,
+  };
+  const calls = await setup(page, {
+    workspaceResults: [{ id: 'job-luxify-retry', projectId, title: retryDraft.title, mode: 'luxify', status: 'failed', retryInStudio: true }],
+    retryDraft,
+  });
+  await page.locator('.primary-nav [data-nav="videos"]').click();
+  await page.getByRole('button', { name: 'Review retry draft' }).click();
+  await expect(page).toHaveURL(/#luxify$/);
+  await expect(page.locator('#luxify-prompt')).toHaveValue(retryDraft.prompt);
+  await expect(page.locator('#luxify-resolution')).toHaveValue('1080p');
+  expect(calls.saves).toHaveLength(0);
+  expect(calls.renders).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Review LUXIFY price' }).click();
+  await expect(page.getByRole('dialog', { name: 'Start this LUXIFY render?' })).toBeVisible();
+  expect(calls.saves[0].projectId).not.toBe(projectId);
+  expect(calls.saves[0].lookIdentityIds).toEqual(retryDraft.lookIdentityIds);
+  expect(calls.renders).toHaveLength(0);
+  await page.locator('#luxify-quote-confirm').click();
+  await expect.poll(() => calls.renders.length).toBe(1);
+  expect(calls.renders[0].idempotencyKey).toBe(calls.quotes[0].idempotencyKey);
+});
 
 test('a staged 1080p-only capability selects and quotes only 1080p', async ({ page }) => {
   const calls = await setup(page, { resolutions: ['1080p'] });

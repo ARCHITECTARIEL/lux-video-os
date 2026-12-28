@@ -1195,31 +1195,28 @@ export async function issueStripeCredit({ stripeEventId, eventType, livemode, pa
 // same replay-safe pattern as every other credit-affecting write in this
 // file (unique on sourceType+sourceId), so a double-submitted admin request
 // can never double-grant.
-export async function grantAdminCredit({ accountId, amount, note, idempotencyKey }) {
-  return database().transaction(async (tx) => {
-    // Lock the account row FIRST, before any duplicate check -- this
-    // serializes concurrent grants for the same account through this one
-    // transaction at a time, closing the race the previous check-then-write
-    // order had (two concurrent requests with the same idempotencyKey could
-    // both pass an early SELECT, then the second would hit the
-    // credit_transactions_source_uq unique constraint on INSERT as a raw,
-    // uncaught error instead of a clean duplicate response). The insert
-    // below is the actual atomic claim -- onConflictDoNothing() means only
-    // one concurrent transaction ever wins it, and because the account
-    // stays locked until this transaction commits or rolls back, the loser
-    // sees the conflict *before* ever touching creditAccounts.balance, so
-    // there's no window where a duplicate could double-apply the amount.
+export async function grantAdminCredit({ accountId, amount, note, idempotencyKey, executor }) {
+  return (executor ?? database()).transaction(async (tx) => {
+    // Reservations, settlement and adjustments serialize on this wallet row.
     const account = (await tx.select().from(creditAccounts).where(eq(creditAccounts.accountId, accountId)).for('update').limit(1))[0];
     if (!account) throw Object.assign(new Error('Credit account not found.'), { statusCode: 404 });
     const balanceAfter = account.balance + amount;
-    if (balanceAfter < 0) throw Object.assign(new Error('Grant would take the account balance below zero.'), { statusCode: 400, failureCategory: 'VALIDATION' });
     const [created] = await tx.insert(creditTransactions)
       .values({ accountId, sourceType: 'admin_grant', sourceId: idempotencyKey, amount, balanceAfter, metadata: { note: String(note || '').slice(0, 300) || null } })
       .onConflictDoNothing().returning();
     if (!created) {
       const existing = (await tx.select().from(creditTransactions)
         .where(and(eq(creditTransactions.sourceType, 'admin_grant'), eq(creditTransactions.sourceId, idempotencyKey))).limit(1))[0];
-      return { applied: false, duplicate: true, balanceAfter: existing?.balanceAfter ?? account.balance };
+      if (!existing || existing.accountId !== accountId || existing.amount !== amount) {
+        throw Object.assign(new Error('Credit adjustment conflicts with a prior request.'), { statusCode: 409, failureCategory: 'RECONCILIATION' });
+      }
+      return { applied: false, duplicate: true, balanceAfter: existing.balanceAfter };
+    }
+    // A rejected adjustment rolls its ledger claim back. An existing claim
+    // replays above even if the wallet has changed since it was recorded.
+    if (balanceAfter < 0) throw Object.assign(new Error('Grant would take the account balance below zero.'), { statusCode: 400, failureCategory: 'VALIDATION' });
+    if (amount < 0 && balanceAfter < account.reserved) {
+      throw Object.assign(new Error('Adjustment would use credits reserved for active renders.'), { statusCode: 409, failureCategory: 'VALIDATION' });
     }
     await tx.update(creditAccounts).set({ balance: balanceAfter, updatedAt: new Date() }).where(eq(creditAccounts.accountId, accountId));
     return { applied: true, duplicate: false, balanceAfter };
@@ -1233,6 +1230,16 @@ export async function addMediaAsset(asset) {
 
 export async function getOwnedMediaAsset(accountId, assetId) {
   return (await database().select().from(mediaAssets).where(and(eq(mediaAssets.accountId, accountId), eq(mediaAssets.id, assetId))).limit(1))[0] || null;
+}
+
+export async function getFinalMediaAssetForDelivery(accountId, jobId, privatePathname) {
+  const [row] = await database().select({ asset: mediaAssets }).from(mediaAssets).innerJoin(videoJobs, and(
+    eq(videoJobs.id, mediaAssets.jobId), eq(videoJobs.accountId, mediaAssets.accountId),
+  )).where(and(
+    eq(mediaAssets.accountId, accountId), eq(mediaAssets.jobId, jobId), eq(mediaAssets.privatePathname, privatePathname),
+    eq(mediaAssets.kind, 'final'), eq(videoJobs.status, 'ready'), isNull(videoJobs.videoDeletedAt),
+  )).limit(1);
+  return row?.asset || null;
 }
 
 export function classifyDatabaseCommitOutcome(error) {

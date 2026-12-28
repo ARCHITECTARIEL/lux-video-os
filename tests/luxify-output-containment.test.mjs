@@ -178,6 +178,10 @@ if (runDownloadFixture) {
   let blobReads = 0;
   mock.module('../db/repositories.js', { namedExports: {
     getOwnedJob: async (accountId, jobId) => currentJob.accountId === accountId && currentJob.id === jobId ? currentJob : null,
+    getFinalMediaAssetForDelivery: async (accountId, jobId, privatePathname) => ({
+      id: 'bound-final', accountId, jobId, privatePathname, kind: 'final', contentType: 'video/mp4',
+      bytes: currentJob.output.bytes, sha256: currentJob.output.sha256, quarantinedAt: null,
+    }),
   } });
   mock.module('../lib/video-os-final-bytes.js', { namedExports: {
     readVerifiedFinalBytes: async () => { blobReads += 1; return { bytes: Buffer.from('video'), etag: 'fixture-etag' }; },

@@ -4,12 +4,13 @@ import { and, eq, isNull } from 'drizzle-orm';
 
 import { database } from '../../db/client.js';
 import { getPrivateBlob } from '../../lib/video-os-private-blob.js';
-import { getOwnedMediaAsset } from '../../db/repositories.js';
+import { getOwnedJob, getOwnedMediaAsset } from '../../db/repositories.js';
 import { identityVideoEnrollments, userIdentities } from '../../db/schema.js';
 import { identityPhotoPreviewVerified } from '../../lib/enrollment-dto.js';
 import { ENROLLMENT_STATUSES } from '../../lib/enrollment-policy.js';
 import { IDENTITY_UPLOAD_LIMITS } from '../../lib/identity-upload.js';
 import { sessionFromRequest } from '../../lib/video-os-account.js';
+import { readAvailableFinalVideo } from '../../lib/video-os-final-delivery.js';
 
 async function getCurrentIdentityPhotoBinding(accountId, assetId) {
   const [row] = await database().select({
@@ -143,7 +144,7 @@ function responseLifecycle(res) {
 }
 
 export function createAssetHandler(overrides = {}) {
-  const dependencies = { getCurrentIdentityPhotoBinding, getPrivateBlob, getOwnedMediaAsset, sessionFromRequest, ...overrides };
+  const dependencies = { getCurrentIdentityPhotoBinding, getPrivateBlob, getOwnedJob, getOwnedMediaAsset, sessionFromRequest, ...overrides };
   return async function handler(req, res) {
     if (req.method !== 'GET') return fail(res, 405, 'Use GET to retrieve an asset.');
     try {
@@ -151,6 +152,18 @@ export function createAssetHandler(overrides = {}) {
       const assetId = new URL(req.url, 'https://video-os.invalid').searchParams.get('assetId');
       const asset = await dependencies.getOwnedMediaAsset(session.accountId, assetId);
       if (!asset || asset.quarantinedAt) return fail(res, 404, 'Asset not found.');
+      if (asset.kind === 'final') {
+        const job = asset.jobId && await dependencies.getOwnedJob(session.accountId, asset.jobId);
+        const result = await readAvailableFinalVideo(job, asset.id);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Content-Length', String(result.bytes.length));
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (result.etag) res.setHeader('ETag', result.etag);
+        res.end(result.bytes);
+        return;
+      }
       if (asset.kind === 'identity-photo-source') {
         const binding = await dependencies.getCurrentIdentityPhotoBinding(session.accountId, asset.id);
         if (!binding || !identityPhotoPreviewVerified(binding.enrollment, binding.identity, asset)) {
